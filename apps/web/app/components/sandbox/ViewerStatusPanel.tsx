@@ -22,12 +22,26 @@ export function ViewerStatusPanel() {
               </p>
             </div>
             <div>
-              <span className="text-xs font-medium text-muted-foreground">Target</span>
+              <span className="text-xs font-medium text-muted-foreground">Orbit Target</span>
               <p className="font-mono text-xs">
                 x: {formatVec(cameraState.target.x)} y: {formatVec(cameraState.target.y)} z:{" "}
                 {formatVec(cameraState.target.z)}
               </p>
             </div>
+            <div>
+              <span className="text-xs font-medium text-muted-foreground">Distance</span>
+              <p className="font-mono text-xs">{formatVec(cameraState.distance)}</p>
+            </div>
+            {cameraState.boundingBox ? (
+              <div>
+                <span className="text-xs font-medium text-muted-foreground">Bounding Box</span>
+                <p className="font-mono text-xs">
+                  w: {formatVec(cameraState.boundingBox.width)} h:{" "}
+                  {formatVec(cameraState.boundingBox.height)} d:{" "}
+                  {formatVec(cameraState.boundingBox.depth)}
+                </p>
+              </div>
+            ) : null}
             <div>
               <span className="text-xs font-medium text-muted-foreground">Mode</span>
               <p className="text-xs capitalize">{navigationMode ?? "idle"}</p>

@@ -139,6 +139,8 @@ vi.mock("three", () => {
 
   const boxObj = (): Record<string, unknown> => ({
     isEmpty: vi.fn(() => false),
+    min: { x: -0.667, y: -0.5, z: -0.175 },
+    max: { x: 0.667, y: 0.5, z: 0.175 },
     setFromObject: vi.fn(function (this: Record<string, unknown>) {
       return this;
     }),
@@ -193,6 +195,7 @@ vi.mock("three", () => {
     MathUtils: {
       clamp: (value: number, min: number, max: number) => Math.min(Math.max(value, min), max),
       DEG2RAD: Math.PI / 180,
+      degToRad: (deg: number) => (deg * Math.PI) / 180,
     },
   };
 });
@@ -223,7 +226,11 @@ function makeScene(overrides: Partial<SpatialScene> = {}): SpatialScene {
         makeSceneNode({ id: "df-1", name: "depth-field" }),
       ],
     }),
-    metadata: {},
+    metadata: {
+      meshBoundsMin: { x: -0.667, y: -0.5, z: -0.175 },
+      meshBoundsMax: { x: 0.667, y: 0.5, z: 0.175 },
+      meshNormals: [0, 0, 1],
+    },
     ...overrides,
   };
 }
@@ -391,6 +398,26 @@ describe("Viewer", () => {
     logSpy.mockRestore();
   });
 
+  it("logs orientation validation on scene load", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(noop);
+
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    logSpy.mockClear();
+
+    viewer.loadScene(makeScene());
+    expect(logSpy).toHaveBeenCalledWith(
+      "[Atlas Viewer] Orientation Validation Result:",
+      expect.any(String),
+    );
+
+    viewer.dispose();
+    logSpy.mockRestore();
+  });
+
   it("returns camera state after initialization", async () => {
     const { Viewer } = await import("../viewer.js");
     const canvas = {
@@ -409,6 +436,7 @@ describe("Viewer", () => {
     expect(state?.target.x).toBe(0);
     expect(state?.target.y).toBe(0);
     expect(state?.target.z).toBe(0);
+    expect(state?.distance).toBeGreaterThan(0);
 
     viewer.dispose();
   });
@@ -494,5 +522,57 @@ describe("Viewer", () => {
     viewer.dispose();
 
     expect(removeSpy).toHaveBeenCalled();
+  });
+
+  it("hides image-plane by default", async () => {
+    const { Viewer } = await import("../viewer.js");
+    const { Group } = await import("three");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    viewer.loadScene(makeScene());
+
+    interface MockGroupValue {
+      name: string;
+      children: { name: string }[];
+    }
+    interface MockGroup {
+      mock: { results: { value: MockGroupValue }[] };
+    }
+    const groupCalls = (Group as unknown as MockGroup).mock.results;
+    const sceneRoot = groupCalls.find((r) => r.value.name === "root");
+    const childNames = sceneRoot?.value.children.map((c) => c.name) ?? [];
+
+    expect(childNames).not.toContain("image-plane");
+    expect(childNames).toContain("depth-field");
+
+    viewer.dispose();
+  });
+
+  it("shows image-plane when showImagePlane is true", async () => {
+    const { Viewer } = await import("../viewer.js");
+    const { Group } = await import("three");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas, showImagePlane: true });
+
+    viewer.initialize();
+    viewer.loadScene(makeScene());
+
+    interface MockGroupValue {
+      name: string;
+      children: { name: string }[];
+    }
+    interface MockGroup {
+      mock: { results: { value: MockGroupValue }[] };
+    }
+    const groupCalls = (Group as unknown as MockGroup).mock.results;
+    const sceneRoot = groupCalls.find((r) => r.value.name === "root");
+    const childNames = sceneRoot?.value.children.map((c) => c.name) ?? [];
+
+    expect(childNames).toContain("image-plane");
+    expect(childNames).toContain("depth-field");
+
+    viewer.dispose();
   });
 });

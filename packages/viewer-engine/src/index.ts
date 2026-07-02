@@ -1,9 +1,21 @@
 export { Viewer, createViewer } from "./viewer.js";
 export type { ViewerConfig, ViewerLifecycleEvent } from "./viewer.js";
-export { CameraControls } from "./camera-controls.js";
+export { CameraControls, ORBIT_LIMITS } from "./camera-controls.js";
 export type {
   CameraState,
   NavigationMode,
   NavigationEvent,
   NavigationCallback,
 } from "./camera-controls.js";
+export {
+  computeFitDistance,
+  computeFramingParams,
+  dimensionsFromBounds,
+  centerFromBounds,
+  DEFAULT_FRAMING_PHI,
+  DEFAULT_FRAMING_THETA,
+  FRAMING_PADDING,
+} from "./framing.js";
+export type { BoundingBoxDimensions, FramingParams, Vec3 } from "./framing.js";
+export { validateSceneOrientation, formatOrientationResult } from "./orientation.js";
+export type { OrientationIssue, OrientationValidationResult } from "./orientation.js";

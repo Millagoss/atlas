@@ -196,7 +196,7 @@ export function generateAdaptiveMesh(options: AdaptiveMeshOptions): MeshGeometry
     for (let col = 0; col < cols; col++) {
       const u = col / segmentsX;
       const px = (u - 0.5) * planeWidth;
-      const depth = sampleDepth(normalizedDepth, width, height, u, 1 - v);
+      const depth = sampleDepth(normalizedDepth, width, height, u, v);
       const clampedDepth = Math.max(0, Math.min(1, depth));
       const pz = (clampedDepth - 0.5) * verticalScale;
 

@@ -89,6 +89,8 @@ describe("sandbox state store", () => {
     const state = {
       position: { x: 1.5, y: 2.5, z: 3.5 },
       target: { x: 0, y: 0, z: 0 },
+      distance: 5.0,
+      boundingBox: { width: 1.78, height: 1.0, depth: 0.35 },
     };
     const next = sandboxReducer(initialState, { type: "SET_CAMERA_STATE", payload: state });
     expect(next.cameraState).toEqual(state);
@@ -97,7 +99,12 @@ describe("sandbox state store", () => {
   it("SET_CAMERA_STATE accepts null", () => {
     const withState = sandboxReducer(initialState, {
       type: "SET_CAMERA_STATE",
-      payload: { position: { x: 1, y: 1, z: 1 }, target: { x: 0, y: 0, z: 0 } },
+      payload: {
+        position: { x: 1, y: 1, z: 1 },
+        target: { x: 0, y: 0, z: 0 },
+        distance: 3,
+        boundingBox: null,
+      },
     });
     const next = sandboxReducer(withState, { type: "SET_CAMERA_STATE", payload: null });
     expect(next.cameraState).toBeNull();

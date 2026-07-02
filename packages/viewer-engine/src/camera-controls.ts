@@ -7,10 +7,19 @@ import {
   MathUtils,
   type Object3D,
 } from "three";
+import {
+  computeFramingParams,
+  type BoundingBoxDimensions,
+  type FramingParams,
+  DEFAULT_FRAMING_PHI,
+  DEFAULT_FRAMING_THETA,
+} from "./framing.js";
 
 export interface CameraState {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
   readonly target: { readonly x: number; readonly y: number; readonly z: number };
+  readonly distance: number;
+  readonly boundingBox: BoundingBoxDimensions | null;
 }
 
 export type NavigationMode = "idle" | "orbiting" | "panning" | "zooming";
@@ -19,11 +28,19 @@ export type NavigationEvent = "navigation-started" | "navigation-ended";
 
 export type NavigationCallback = (event: NavigationEvent, mode: NavigationMode) => void;
 
+/** Retained orbit limits — logged once on enable. */
+export const ORBIT_LIMITS = {
+  minPolarAngle: 0.05,
+  maxPolarAngle: Math.PI - 0.05,
+  minDistance: 0.1,
+  maxDistance: 200,
+  minAzimuth: null as number | null,
+  maxAzimuth: null as number | null,
+} as const;
+
 const ORBIT_BUTTON = 0;
 const PAN_BUTTON = 1;
-const MIN_DISTANCE = 0.5;
-const MAX_DISTANCE = 100;
-const ORBIT_SPEED = 0.5;
+const ORBIT_SPEED = 2.5;
 const PAN_SPEED = 1.0;
 const ZOOM_SPEED = 1.0;
 
@@ -34,6 +51,8 @@ export class CameraControls {
   private spherical = new Spherical();
   private enabled = false;
   private disposed = false;
+  private lastFraming: FramingParams | null = null;
+  private lastBoundingBox: BoundingBoxDimensions | null = null;
 
   private isDragging = false;
   private previousMouse = new Vector2();
@@ -78,6 +97,8 @@ export class CameraControls {
         y: roundTo(this.target.y, 2),
         z: roundTo(this.target.z, 2),
       },
+      distance: roundTo(this.spherical.radius, 2),
+      boundingBox: this.lastBoundingBox,
     };
   }
 
@@ -89,6 +110,16 @@ export class CameraControls {
     el.addEventListener("wheel", this.onWheel, { passive: false });
     el.addEventListener("contextmenu", this.onContextMenu);
     console.log("[Atlas Viewer] Camera Initialized");
+    console.log(
+      "[Atlas Viewer] Orbit Limits Applied",
+      JSON.stringify({
+        minPolarAngle: ORBIT_LIMITS.minPolarAngle,
+        maxPolarAngle: ORBIT_LIMITS.maxPolarAngle,
+        minDistance: ORBIT_LIMITS.minDistance,
+        maxDistance: ORBIT_LIMITS.maxDistance,
+        azimuth: "unlimited",
+      }),
+    );
   }
 
   disable(): void {
@@ -114,22 +145,25 @@ export class CameraControls {
 
     const box = new Box3().setFromObject(object);
     if (box.isEmpty()) {
-      this.target.set(0, 0, 0);
-      this.camera.position.set(0, 0, 5);
-      this.camera.lookAt(this.target);
-      this.spherical.setFromVector3(new Vector3().subVectors(this.camera.position, this.target));
+      this.applyFraming({
+        center: { x: 0, y: 0, z: 0 },
+        size: { width: 1, height: 1, depth: 0.5 },
+        distance: 5,
+        phi: DEFAULT_FRAMING_PHI,
+        theta: DEFAULT_FRAMING_THETA,
+      });
     } else {
-      const center = new Vector3();
-      box.getCenter(center);
-      const size = new Vector3();
-      box.getSize(size);
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const fov = this.camera.fov * (Math.PI / 180);
-      const distance = (maxDim / (2 * Math.tan(fov / 2))) * 1.5;
-
-      this.target.copy(center);
-      this.spherical.set(distance, Math.PI / 4, Math.PI / 4);
-      this.updateCameraFromSpherical();
+      const min = box.min;
+      const max = box.max;
+      const viewportAspect =
+        this.domElement.clientWidth / Math.max(this.domElement.clientHeight, 1);
+      const framing = computeFramingParams(
+        { x: min.x, y: min.y, z: min.z },
+        { x: max.x, y: max.y, z: max.z },
+        this.camera.fov,
+        viewportAspect,
+      );
+      this.applyFraming(framing);
     }
 
     console.log("[Atlas Viewer] Scene Framed");
@@ -137,9 +171,15 @@ export class CameraControls {
 
   resetCamera(): void {
     if (this.disposed) return;
-    this.target.set(0, 0, 0);
-    this.spherical.set(5, Math.PI / 4, Math.PI / 4);
-    this.updateCameraFromSpherical();
+
+    if (this.lastFraming) {
+      this.applyFraming(this.lastFraming);
+    } else {
+      this.target.set(0, 0, 0);
+      this.spherical.set(5, DEFAULT_FRAMING_PHI, DEFAULT_FRAMING_THETA);
+      this.updateCameraFromSpherical();
+    }
+
     console.log("[Atlas Viewer] Camera Reset");
   }
 
@@ -147,6 +187,14 @@ export class CameraControls {
     this.disable();
     this.listeners.clear();
     this.disposed = true;
+  }
+
+  private applyFraming(framing: FramingParams): void {
+    this.lastFraming = framing;
+    this.lastBoundingBox = framing.size;
+    this.target.set(framing.center.x, framing.center.y, framing.center.z);
+    this.spherical.set(framing.distance, framing.phi, framing.theta);
+    this.updateCameraFromSpherical();
   }
 
   private emit(event: NavigationEvent): void {
@@ -234,7 +282,11 @@ export class CameraControls {
 
     const delta = Math.sign(event.deltaY) * ZOOM_SPEED * 0.2;
     this.spherical.radius += delta;
-    this.spherical.radius = MathUtils.clamp(this.spherical.radius, MIN_DISTANCE, MAX_DISTANCE);
+    this.spherical.radius = MathUtils.clamp(
+      this.spherical.radius,
+      ORBIT_LIMITS.minDistance,
+      ORBIT_LIMITS.maxDistance,
+    );
     this.updateCameraFromSpherical();
 
     if (!this.zoomTimeout) {
@@ -264,7 +316,11 @@ export class CameraControls {
   private orbit(delta: Vector2): void {
     this.spherical.theta -= delta.x * ORBIT_SPEED;
     this.spherical.phi -= delta.y * ORBIT_SPEED;
-    this.spherical.phi = MathUtils.clamp(this.spherical.phi, 0.01, Math.PI - 0.01);
+    this.spherical.phi = MathUtils.clamp(
+      this.spherical.phi,
+      ORBIT_LIMITS.minPolarAngle,
+      ORBIT_LIMITS.maxPolarAngle,
+    );
     this.updateCameraFromSpherical();
   }
 

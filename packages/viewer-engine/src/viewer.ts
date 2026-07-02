@@ -21,12 +21,15 @@ import {
   type NavigationMode,
   type NavigationCallback,
 } from "./camera-controls.js";
+import { validateSceneOrientation, formatOrientationResult } from "./orientation.js";
 
 export type ViewerLifecycleEvent =
   "viewer:initialized" | "viewer:scene-loaded" | "viewer:scene-updated" | "viewer:disposed";
 
 export interface ViewerConfig {
   canvas: HTMLCanvasElement;
+  /** Show the original image plane (debug only). Default: false */
+  showImagePlane?: boolean;
 }
 
 export class Viewer {
@@ -90,6 +93,7 @@ export class Viewer {
 
     this.clearSceneGroup();
     this.buildSceneGraph(spatialScene, this.sceneGroup);
+    this.validateAndLogOrientation(spatialScene);
 
     const isUpdate = this.sceneGroup.children.length > 0;
     if (isUpdate) {
@@ -103,6 +107,7 @@ export class Viewer {
 
     this.clearSceneGroup();
     this.buildSceneGraph(spatialScene, this.sceneGroup);
+    this.validateAndLogOrientation(spatialScene);
     this.frameScene();
     console.log("[Atlas Viewer] Scene Updated");
   }
@@ -157,6 +162,11 @@ export class Viewer {
     this.controls?.resetCamera();
   }
 
+  private validateAndLogOrientation(spatialScene: SpatialScene): void {
+    const result = validateSceneOrientation(spatialScene);
+    console.log("[Atlas Viewer] Orientation Validation Result:", formatOrientationResult(result));
+  }
+
   private frameScene(): void {
     if (this.controls && this.sceneGroup) {
       this.controls.resetForScene(this.sceneGroup);
@@ -205,6 +215,9 @@ export class Viewer {
     sceneRoot.userData = { nodeId: spatialScene.root.id };
 
     for (const childNode of spatialScene.root.children) {
+      if (childNode.name === "image-plane" && !this.config.showImagePlane) {
+        continue;
+      }
       const childGroup = this.createNodeMesh(childNode, maxDim, aspect, spatialScene);
       sceneRoot.add(childGroup);
     }
@@ -245,9 +258,10 @@ export class Viewer {
           roughness: 0.7,
           metalness: 0.05,
           flatShading: false,
+          side: 2,
         });
         mesh = new Mesh(geometry, material);
-        mesh.position.z = -0.5;
+        mesh.position.z = 0;
         break;
       }
       default: {
@@ -289,10 +303,39 @@ export class Viewer {
     geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
     geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
     geometry.setIndex(indices);
+
+    const uvs = this.computeMeshUvs(positions, meta);
+    if (uvs) {
+      geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+    }
+
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
 
     return geometry;
+  }
+
+  /** Derive UVs from vertex positions with vertical flip to match image orientation. */
+  private computeMeshUvs(positions: unknown[], meta: Record<string, unknown>): Float32Array | null {
+    const min = meta["meshBoundsMin"] as { x: number; y: number } | undefined;
+    const max = meta["meshBoundsMax"] as { x: number; y: number } | undefined;
+    if (!min || !max) return null;
+
+    const spanX = max.x - min.x;
+    const spanY = max.y - min.y;
+    if (spanX <= 0 || spanY <= 0) return null;
+
+    const vertexCount = positions.length / 3;
+    const uvs = new Float32Array(vertexCount * 2);
+
+    for (let i = 0; i < vertexCount; i++) {
+      const x = positions[i * 3] as number;
+      const y = positions[i * 3 + 1] as number;
+      uvs[i * 2] = (x - min.x) / spanX;
+      uvs[i * 2 + 1] = 1 - (y - min.y) / spanY;
+    }
+
+    return uvs;
   }
 
   private startRenderLoop(): void {
