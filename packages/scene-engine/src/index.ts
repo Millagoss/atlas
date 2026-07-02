@@ -24,5 +24,17 @@ export {
   computeMeshResolution,
   generateAdaptiveMesh,
   selectMaxMeshSegments,
+  generateMultiLayerMesh,
+  classifyDepthToLayer,
+  DEFAULT_LAYER_THRESHOLDS,
 } from "./builder.js";
-export type { BoundingBox, MeshGeometryData, MeshResolution } from "./builder.js";
+export type {
+  BoundingBox,
+  MeshGeometryData,
+  MeshResolution,
+  LayerThresholds,
+  LayerName,
+  LayerGeometryData,
+  MultiLayerMeshOptions,
+  MultiLayerMeshResult,
+} from "./builder.js";

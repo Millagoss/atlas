@@ -257,3 +257,188 @@ export function readNormalizedDepth(
 export function createFlatDepthBuffer(dimensions: Dimensions, value = 0.5): Float32Array {
   return new Float32Array(dimensions.width * dimensions.height).fill(value);
 }
+
+/** Configuration for depth layer thresholds. */
+export interface LayerThresholds {
+  readonly foreground: { readonly min: number; readonly max: number };
+  readonly midground: { readonly min: number; readonly max: number };
+  readonly background: { readonly min: number; readonly max: number };
+}
+
+/** Default layer thresholds: foreground (0-0.3), midground (0.3-0.7), background (0.7-1.0). */
+export const DEFAULT_LAYER_THRESHOLDS: LayerThresholds = {
+  foreground: { min: 0.0, max: 0.3 },
+  midground: { min: 0.3, max: 0.7 },
+  background: { min: 0.7, max: 1.0 },
+};
+
+/** Layer name type. */
+export type LayerName = "foreground" | "midground" | "background";
+
+/** Layer geometry with stats. */
+export interface LayerGeometryData extends MeshGeometryData {
+  readonly layerName: LayerName;
+  readonly depthRange: { readonly min: number; readonly max: number };
+  readonly zOffset: number;
+}
+
+/** Options for multi-layer mesh generation. */
+export interface MultiLayerMeshOptions extends AdaptiveMeshOptions {
+  readonly thresholds?: LayerThresholds;
+  readonly layerSpacing?: number;
+}
+
+/** Result of multi-layer mesh generation. */
+export interface MultiLayerMeshResult {
+  readonly layers: readonly LayerGeometryData[];
+  readonly totalVertexCount: number;
+  readonly totalTriangleCount: number;
+  readonly generationTimeMs: number;
+}
+
+/** Classify a depth value into a layer. */
+export function classifyDepthToLayer(depth: number, thresholds: LayerThresholds): LayerName | null {
+  const clamped = Math.max(0, Math.min(1, depth));
+  if (clamped >= thresholds.foreground.min && clamped < thresholds.foreground.max) {
+    return "foreground";
+  }
+  if (clamped >= thresholds.midground.min && clamped < thresholds.midground.max) {
+    return "midground";
+  }
+  if (clamped >= thresholds.background.min && clamped <= thresholds.background.max) {
+    return "background";
+  }
+  return null;
+}
+
+/** Generate mesh for a single depth layer. */
+export function generateLayerMesh(
+  options: AdaptiveMeshOptions,
+  layerName: LayerName,
+  depthRange: { readonly min: number; readonly max: number },
+  zOffset: number,
+): LayerGeometryData | null {
+  const { dimensions, normalizedDepth } = options;
+  const verticalScale = options.verticalScale ?? 0.35;
+  const { width, height } = dimensions;
+  const resolution = computeMeshResolution(dimensions);
+  const { segmentsX, segmentsY } = resolution;
+
+  const cols = segmentsX + 1;
+  const rows = segmentsY + 1;
+  const aspect = width / Math.max(height, 1);
+  const planeWidth = aspect;
+  const planeHeight = 1;
+
+  const tempPositions: number[] = [];
+  const vertexIndexMap = new Map<number, number>();
+
+  for (let row = 0; row < rows; row++) {
+    const v = row / segmentsY;
+    const py = (0.5 - v) * planeHeight;
+
+    for (let col = 0; col < cols; col++) {
+      const u = col / segmentsX;
+      const px = (u - 0.5) * planeWidth;
+      const depth = sampleDepth(normalizedDepth, width, height, u, v);
+      const clampedDepth = Math.max(0, Math.min(1, depth));
+
+      if (clampedDepth >= depthRange.min && clampedDepth < depthRange.max + 0.001) {
+        const originalIndex = row * cols + col;
+        const newIndex = tempPositions.length / 3;
+        vertexIndexMap.set(originalIndex, newIndex);
+
+        const pz = (clampedDepth - 0.5) * verticalScale + zOffset;
+        tempPositions.push(px, py, pz);
+      }
+    }
+  }
+
+  if (tempPositions.length === 0) {
+    return null;
+  }
+
+  const tempIndices: number[] = [];
+  for (let row = 0; row < segmentsY; row++) {
+    for (let col = 0; col < segmentsX; col++) {
+      const a = row * cols + col;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+
+      const ia = vertexIndexMap.get(a);
+      const ib = vertexIndexMap.get(b);
+      const ic = vertexIndexMap.get(c);
+      const id = vertexIndexMap.get(d);
+
+      if (ia !== undefined && ib !== undefined && ic !== undefined) {
+        tempIndices.push(ia, ic, ib);
+      }
+      if (ib !== undefined && ic !== undefined && id !== undefined) {
+        tempIndices.push(ib, ic, id);
+      }
+    }
+  }
+
+  if (tempIndices.length === 0) {
+    return null;
+  }
+
+  const positions = new Float32Array(tempPositions);
+  const indices = new Uint32Array(tempIndices);
+  const vertexCount = positions.length / 3;
+  const normals = computeVertexNormals(positions, indices, vertexCount);
+  const bounds = computeBoundingBox(positions);
+
+  return {
+    positions,
+    normals,
+    indices,
+    resolution,
+    vertexCount,
+    triangleCount: indices.length / 3,
+    bounds,
+    layerName,
+    depthRange,
+    zOffset,
+  };
+}
+
+const DEFAULT_LAYER_SPACING = 0.02;
+
+/** Generate multi-layer meshes from a normalized depth map. */
+export function generateMultiLayerMesh(options: MultiLayerMeshOptions): MultiLayerMeshResult {
+  const start = Date.now();
+  const thresholds = options.thresholds ?? DEFAULT_LAYER_THRESHOLDS;
+  const layerSpacing = options.layerSpacing ?? DEFAULT_LAYER_SPACING;
+
+  const layerConfigs: {
+    name: LayerName;
+    range: { min: number; max: number };
+    zOffset: number;
+  }[] = [
+    { name: "foreground", range: thresholds.foreground, zOffset: layerSpacing },
+    { name: "midground", range: thresholds.midground, zOffset: 0 },
+    { name: "background", range: thresholds.background, zOffset: -layerSpacing },
+  ];
+
+  const layers: LayerGeometryData[] = [];
+  let totalVertexCount = 0;
+  let totalTriangleCount = 0;
+
+  for (const config of layerConfigs) {
+    const layer = generateLayerMesh(options, config.name, config.range, config.zOffset);
+    if (layer) {
+      layers.push(layer);
+      totalVertexCount += layer.vertexCount;
+      totalTriangleCount += layer.triangleCount;
+    }
+  }
+
+  return {
+    layers,
+    totalVertexCount,
+    totalTriangleCount,
+    generationTimeMs: Date.now() - start,
+  };
+}

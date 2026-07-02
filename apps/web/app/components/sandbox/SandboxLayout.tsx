@@ -11,6 +11,7 @@ import { PipelinePanel } from "./PipelinePanel";
 import { ViewerHost } from "./ViewerHost";
 import { ViewerStatusPanel } from "./ViewerStatusPanel";
 import { MeshStatisticsPanel } from "./MeshStatisticsPanel";
+import { LayerStatisticsPanel } from "./LayerStatisticsPanel";
 import { PipelineInspector } from "./PipelineInspector";
 
 const REMAINING_PANELS = ["Processed Image"] as const;
@@ -44,6 +45,7 @@ export function SandboxLayout() {
           ))}
           <ViewerHost spatialScene={state.spatialScene} />
           <MeshStatisticsPanel />
+          <LayerStatisticsPanel />
           <ViewerStatusPanel />
         </div>
 

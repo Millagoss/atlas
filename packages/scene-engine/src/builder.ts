@@ -9,8 +9,13 @@ import { createSpatialScene, generateId } from "@atlas/shared";
 import {
   createFlatDepthBuffer,
   generateAdaptiveMesh,
+  generateMultiLayerMesh,
   readNormalizedDepth,
+  DEFAULT_LAYER_THRESHOLDS,
   type MeshGeometryData,
+  type LayerGeometryData,
+  type LayerThresholds,
+  type MultiLayerMeshResult,
 } from "./mesh.js";
 
 /**
@@ -25,6 +30,12 @@ export interface SpatialSceneBuilder {
 export interface SceneBuilderOptions {
   /** Vertical displacement scale applied to normalized depth values. */
   readonly verticalScale?: number;
+  /** Enable multi-layer scene generation. Default: true */
+  readonly multiLayer?: boolean;
+  /** Layer depth thresholds. Uses DEFAULT_LAYER_THRESHOLDS if not provided. */
+  readonly layerThresholds?: LayerThresholds;
+  /** Z-spacing between layers to avoid z-fighting. Default: 0.02 */
+  readonly layerSpacing?: number;
 }
 
 function serializeMeshGeometry(mesh: MeshGeometryData): Record<string, unknown> {
@@ -38,6 +49,30 @@ function serializeMeshGeometry(mesh: MeshGeometryData): Record<string, unknown> 
     meshIndices: Array.from(mesh.indices),
     meshBoundsMin: mesh.bounds.min,
     meshBoundsMax: mesh.bounds.max,
+  };
+}
+
+function serializeLayerGeometry(layer: LayerGeometryData): Record<string, unknown> {
+  return {
+    layerName: layer.layerName,
+    depthRange: layer.depthRange,
+    zOffset: layer.zOffset,
+    vertexCount: layer.vertexCount,
+    triangleCount: layer.triangleCount,
+    positions: Array.from(layer.positions),
+    normals: Array.from(layer.normals),
+    indices: Array.from(layer.indices),
+    bounds: layer.bounds,
+  };
+}
+
+function serializeMultiLayerResult(result: MultiLayerMeshResult): Record<string, unknown> {
+  return {
+    layerCount: result.layers.length,
+    totalVertexCount: result.totalVertexCount,
+    totalTriangleCount: result.totalTriangleCount,
+    layerGenerationTimeMs: result.generationTimeMs,
+    layers: result.layers.map(serializeLayerGeometry),
   };
 }
 
@@ -59,14 +94,33 @@ function resolveNormalizedDepth(depth: DepthAsset): Float32Array {
  */
 export class DefaultSceneBuilder implements SpatialSceneBuilder {
   private readonly verticalScale: number;
+  private readonly multiLayer: boolean;
+  private readonly layerThresholds: LayerThresholds;
+  private readonly layerSpacing: number;
 
   constructor(options: SceneBuilderOptions = {}) {
     this.verticalScale = options.verticalScale ?? 0.35;
+    this.multiLayer = options.multiLayer ?? true;
+    this.layerThresholds = options.layerThresholds ?? DEFAULT_LAYER_THRESHOLDS;
+    this.layerSpacing = options.layerSpacing ?? 0.02;
   }
 
   build(image: ImageAsset, depth: DepthAsset): Promise<SpatialScene> {
     const start = Date.now();
+    const normalizedDepth = resolveNormalizedDepth(depth);
 
+    if (this.multiLayer) {
+      return Promise.resolve(this.buildMultiLayer(image, depth, normalizedDepth, start));
+    }
+    return Promise.resolve(this.buildSingleLayer(image, depth, normalizedDepth, start));
+  }
+
+  private buildSingleLayer(
+    image: ImageAsset,
+    depth: DepthAsset,
+    normalizedDepth: Float32Array,
+    start: number,
+  ): SpatialScene {
     const imagePlane: SpatialSceneNode = {
       id: generateId(),
       name: "image-plane",
@@ -87,7 +141,6 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
 
     console.log("[Atlas Scene Engine] Mesh Generation Started");
 
-    const normalizedDepth = resolveNormalizedDepth(depth);
     const meshStart = Date.now();
     const mesh = generateAdaptiveMesh({
       dimensions: image.dimensions,
@@ -103,7 +156,7 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
 
     const meshMetadata = serializeMeshGeometry(mesh);
 
-    const scene = createSpatialScene({
+    return createSpatialScene({
       mimeType: "application/json",
       dimensions: image.dimensions,
       root,
@@ -118,11 +171,89 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
         depthProvider: depth.metadata["provider"] ?? null,
         meshVerticalScale: this.verticalScale,
         meshGenerationTimeMs,
+        multiLayer: false,
         ...meshMetadata,
       },
     });
+  }
 
-    return Promise.resolve(scene);
+  private buildMultiLayer(
+    image: ImageAsset,
+    depth: DepthAsset,
+    normalizedDepth: Float32Array,
+    start: number,
+  ): SpatialScene {
+    console.log("[Atlas Scene Engine] Layer Generation Started");
+
+    const layerResult = generateMultiLayerMesh({
+      dimensions: image.dimensions,
+      normalizedDepth,
+      verticalScale: this.verticalScale,
+      thresholds: this.layerThresholds,
+      layerSpacing: this.layerSpacing,
+    });
+
+    console.log("[Atlas Scene Engine] Layer Generation Completed");
+    console.log("[Atlas Scene Engine] Layer Count:", layerResult.layers.length);
+
+    const imagePlane: SpatialSceneNode = {
+      id: generateId(),
+      name: "image-plane",
+      children: [],
+    };
+
+    const layerNodes: SpatialSceneNode[] = layerResult.layers.map((layer) => ({
+      id: generateId(),
+      name: `depth-layer-${layer.layerName}`,
+      children: [],
+    }));
+
+    const root: SpatialSceneNode = {
+      id: generateId(),
+      name: "root",
+      children: [imagePlane, ...layerNodes],
+    };
+
+    const nodeCount = 1 + 1 + layerResult.layers.length;
+
+    for (const layer of layerResult.layers) {
+      console.log(
+        `[Atlas Scene Engine] Layer "${layer.layerName}": ${String(layer.vertexCount)} vertices, ${String(layer.triangleCount)} triangles`,
+      );
+    }
+    console.log(
+      "[Atlas Scene Engine] Total: " +
+        `${String(layerResult.totalVertexCount)} vertices, ${String(layerResult.totalTriangleCount)} triangles`,
+    );
+    console.log(
+      "[Atlas Scene Engine] Layer Generation Duration:",
+      `${String(layerResult.generationTimeMs)}ms`,
+    );
+
+    console.log("[Atlas Scene Engine] Scene Graph Updated");
+
+    const layerMetadata = serializeMultiLayerResult(layerResult);
+
+    return createSpatialScene({
+      mimeType: "application/json",
+      dimensions: image.dimensions,
+      root,
+      metadata: {
+        sourceImageId: image.id,
+        sourceDepthId: depth.id,
+        nodeCount,
+        processingTimeMs: Date.now() - start,
+        depthMinDepth: depth.metadata["minDepth"] ?? null,
+        depthMaxDepth: depth.metadata["maxDepth"] ?? null,
+        depthMeanDepth: depth.metadata["meanDepth"] ?? null,
+        depthProvider: depth.metadata["provider"] ?? null,
+        meshVerticalScale: this.verticalScale,
+        multiLayer: true,
+        layerThresholds: this.layerThresholds,
+        layerSpacing: this.layerSpacing,
+        ...layerMetadata,
+      },
+    });
   }
 }
 
@@ -131,10 +262,22 @@ export function createSceneBuilder(options?: SceneBuilderOptions): SpatialSceneB
   return new DefaultSceneBuilder(options);
 }
 
-export type { BoundingBox, MeshGeometryData, MeshResolution } from "./mesh.js";
+export type {
+  BoundingBox,
+  MeshGeometryData,
+  MeshResolution,
+  LayerThresholds,
+  LayerName,
+  LayerGeometryData,
+  MultiLayerMeshOptions,
+  MultiLayerMeshResult,
+} from "./mesh.js";
 export {
   computeBoundingBox,
   computeMeshResolution,
   generateAdaptiveMesh,
   selectMaxMeshSegments,
+  generateMultiLayerMesh,
+  classifyDepthToLayer,
+  DEFAULT_LAYER_THRESHOLDS,
 } from "./mesh.js";

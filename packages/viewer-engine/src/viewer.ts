@@ -237,46 +237,54 @@ export class Viewer {
 
     let mesh: Mesh;
 
-    switch (node.name) {
-      case "image-plane": {
-        const geometry = new PlaneGeometry(aspect, 1);
+    if (node.name === "image-plane") {
+      const geometry = new PlaneGeometry(aspect, 1);
+      const material = new MeshStandardMaterial({
+        color: new Color(0x4a6fa5),
+        roughness: 0.5,
+        metalness: 0.1,
+        side: 2,
+      });
+      mesh = new Mesh(geometry, material);
+      mesh.position.z = 0;
+      group.add(mesh);
+    } else if (node.name === "depth-field") {
+      const geometry = this.createDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
+      const material = new MeshStandardMaterial({
+        color: new Color(0x8b5cf6),
+        roughness: 0.7,
+        metalness: 0.05,
+        flatShading: false,
+        side: 2,
+      });
+      mesh = new Mesh(geometry, material);
+      mesh.position.z = 0;
+      group.add(mesh);
+    } else if (node.name.startsWith("depth-layer-")) {
+      const layerName = node.name.replace("depth-layer-", "");
+      const geometry = this.createLayerGeometry(spatialScene, layerName);
+      if (geometry) {
+        const color = this.getLayerColor(layerName);
         const material = new MeshStandardMaterial({
-          color: new Color(0x4a6fa5),
-          roughness: 0.5,
-          metalness: 0.1,
-          side: 2,
-        });
-        mesh = new Mesh(geometry, material);
-        mesh.position.z = 0;
-        break;
-      }
-      case "depth-field": {
-        const geometry =
-          this.createDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
-        const material = new MeshStandardMaterial({
-          color: new Color(0x8b5cf6),
+          color,
           roughness: 0.7,
           metalness: 0.05,
           flatShading: false,
           side: 2,
         });
         mesh = new Mesh(geometry, material);
-        mesh.position.z = 0;
-        break;
+        group.add(mesh);
       }
-      default: {
-        const geometry = new BoxGeometry(0.3, 0.3, 0.3);
-        const material = new MeshStandardMaterial({
-          color: new Color(0xffffff),
-          roughness: 0.5,
-          metalness: 0.1,
-        });
-        mesh = new Mesh(geometry, material);
-        break;
-      }
+    } else {
+      const geometry = new BoxGeometry(0.3, 0.3, 0.3);
+      const material = new MeshStandardMaterial({
+        color: new Color(0xffffff),
+        roughness: 0.5,
+        metalness: 0.1,
+      });
+      mesh = new Mesh(geometry, material);
+      group.add(mesh);
     }
-
-    group.add(mesh);
 
     for (const child of node.children) {
       const childGroup = this.createNodeMesh(child, maxDim, aspect, spatialScene);
@@ -284,6 +292,88 @@ export class Viewer {
     }
 
     return group;
+  }
+
+  private getLayerColor(layerName: string): Color {
+    switch (layerName) {
+      case "foreground":
+        return new Color(0xa855f7);
+      case "midground":
+        return new Color(0x8b5cf6);
+      case "background":
+        return new Color(0x6366f1);
+      default:
+        return new Color(0x8b5cf6);
+    }
+  }
+
+  private createLayerGeometry(
+    spatialScene: SpatialScene,
+    layerName: string,
+  ): BufferGeometry | null {
+    const meta = spatialScene.metadata;
+    const layers = meta["layers"] as
+      | {
+          layerName: string;
+          positions: number[];
+          normals: number[];
+          indices: number[];
+          bounds: { min: { x: number; y: number }; max: { x: number; y: number } };
+        }[]
+      | undefined;
+
+    if (!Array.isArray(layers)) {
+      return null;
+    }
+
+    const layerData = layers.find((l) => l.layerName === layerName);
+    if (!layerData) {
+      return null;
+    }
+
+    const { positions, normals, indices } = layerData;
+    if (positions.length === 0 || normals.length === 0 || indices.length === 0) {
+      return null;
+    }
+
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
+    geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
+    geometry.setIndex(indices);
+
+    const uvs = this.computeLayerUvs(positions, layerData.bounds);
+    if (uvs) {
+      geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+    }
+
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+
+    return geometry;
+  }
+
+  private computeLayerUvs(
+    positions: number[],
+    bounds: { min: { x: number; y: number }; max: { x: number; y: number } } | undefined,
+  ): Float32Array | null {
+    if (!bounds) return null;
+
+    const { min, max } = bounds;
+    const spanX = max.x - min.x;
+    const spanY = max.y - min.y;
+    if (spanX <= 0 || spanY <= 0) return null;
+
+    const vertexCount = positions.length / 3;
+    const uvs = new Float32Array(vertexCount * 2);
+
+    for (let i = 0; i < vertexCount; i++) {
+      const x = positions[i * 3] ?? 0;
+      const y = positions[i * 3 + 1] ?? 0;
+      uvs[i * 2] = (x - min.x) / spanX;
+      uvs[i * 2 + 1] = 1 - (y - min.y) / spanY;
+    }
+
+    return uvs;
   }
 
   private createDepthFieldGeometry(spatialScene: SpatialScene): BufferGeometry | null {

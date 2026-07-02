@@ -5,6 +5,10 @@ import {
   computeBoundingBox,
   generateAdaptiveMesh,
   createFlatDepthBuffer,
+  classifyDepthToLayer,
+  generateMultiLayerMesh,
+  generateLayerMesh,
+  DEFAULT_LAYER_THRESHOLDS,
 } from "../mesh.js";
 
 describe("selectMaxMeshSegments", () => {
@@ -156,5 +160,183 @@ describe("generateAdaptiveMesh", () => {
     const widthSpan = maxX - minX;
     const heightSpan = maxY - minY;
     expect(widthSpan / heightSpan).toBeCloseTo(1600 / 900, 2);
+  });
+});
+
+describe("classifyDepthToLayer", () => {
+  it("classifies foreground depths (0.0–0.3)", () => {
+    expect(classifyDepthToLayer(0.0, DEFAULT_LAYER_THRESHOLDS)).toBe("foreground");
+    expect(classifyDepthToLayer(0.15, DEFAULT_LAYER_THRESHOLDS)).toBe("foreground");
+    expect(classifyDepthToLayer(0.29, DEFAULT_LAYER_THRESHOLDS)).toBe("foreground");
+  });
+
+  it("classifies midground depths (0.3–0.7)", () => {
+    expect(classifyDepthToLayer(0.3, DEFAULT_LAYER_THRESHOLDS)).toBe("midground");
+    expect(classifyDepthToLayer(0.5, DEFAULT_LAYER_THRESHOLDS)).toBe("midground");
+    expect(classifyDepthToLayer(0.69, DEFAULT_LAYER_THRESHOLDS)).toBe("midground");
+  });
+
+  it("classifies background depths (0.7–1.0)", () => {
+    expect(classifyDepthToLayer(0.7, DEFAULT_LAYER_THRESHOLDS)).toBe("background");
+    expect(classifyDepthToLayer(0.85, DEFAULT_LAYER_THRESHOLDS)).toBe("background");
+    expect(classifyDepthToLayer(1.0, DEFAULT_LAYER_THRESHOLDS)).toBe("background");
+  });
+
+  it("clamps out-of-range values", () => {
+    expect(classifyDepthToLayer(-0.5, DEFAULT_LAYER_THRESHOLDS)).toBe("foreground");
+    expect(classifyDepthToLayer(1.5, DEFAULT_LAYER_THRESHOLDS)).toBe("background");
+  });
+
+  it("respects custom thresholds", () => {
+    const custom = {
+      foreground: { min: 0.0, max: 0.2 },
+      midground: { min: 0.2, max: 0.8 },
+      background: { min: 0.8, max: 1.0 },
+    };
+    expect(classifyDepthToLayer(0.15, custom)).toBe("foreground");
+    expect(classifyDepthToLayer(0.25, custom)).toBe("midground");
+    expect(classifyDepthToLayer(0.9, custom)).toBe("background");
+  });
+});
+
+describe("generateLayerMesh", () => {
+  it("generates mesh for a specific depth range", () => {
+    const dimensions = { width: 64, height: 64 };
+    const depth = createFlatDepthBuffer(dimensions, 0.5);
+    const layer = generateLayerMesh(
+      { dimensions, normalizedDepth: depth },
+      "midground",
+      { min: 0.3, max: 0.7 },
+      0,
+    );
+
+    expect(layer).not.toBeNull();
+    expect(layer?.layerName).toBe("midground");
+    expect(layer?.vertexCount).toBeGreaterThan(0);
+    expect(layer?.triangleCount).toBeGreaterThan(0);
+  });
+
+  it("returns null for empty depth range", () => {
+    const dimensions = { width: 64, height: 64 };
+    const depth = createFlatDepthBuffer(dimensions, 0.5);
+    const layer = generateLayerMesh(
+      { dimensions, normalizedDepth: depth },
+      "foreground",
+      { min: 0.0, max: 0.1 },
+      0,
+    );
+
+    expect(layer).toBeNull();
+  });
+
+  it("applies z-offset to layer vertices", () => {
+    const dimensions = { width: 4, height: 4 };
+    const depth = createFlatDepthBuffer(dimensions, 0.5);
+    const zOffset = 0.05;
+    const layer = generateLayerMesh(
+      { dimensions, normalizedDepth: depth },
+      "midground",
+      { min: 0.3, max: 0.7 },
+      zOffset,
+    );
+
+    expect(layer).not.toBeNull();
+    expect(layer?.zOffset).toBe(zOffset);
+  });
+});
+
+describe("generateMultiLayerMesh", () => {
+  it("generates three layers by default", () => {
+    const dimensions = { width: 64, height: 64 };
+    const depth = new Float32Array(dimensions.width * dimensions.height);
+    for (let i = 0; i < depth.length; i++) {
+      depth[i] = i / (depth.length - 1);
+    }
+
+    const result = generateMultiLayerMesh({ dimensions, normalizedDepth: depth });
+
+    expect(result.layers.length).toBe(3);
+    const layerNames = result.layers.map((l) => l.layerName);
+    expect(layerNames).toContain("foreground");
+    expect(layerNames).toContain("midground");
+    expect(layerNames).toContain("background");
+  });
+
+  it("sums layer vertices to total", () => {
+    const dimensions = { width: 32, height: 32 };
+    const depth = new Float32Array(dimensions.width * dimensions.height);
+    for (let i = 0; i < depth.length; i++) {
+      depth[i] = i / (depth.length - 1);
+    }
+
+    const result = generateMultiLayerMesh({ dimensions, normalizedDepth: depth });
+
+    const sumVertices = result.layers.reduce((acc, l) => acc + l.vertexCount, 0);
+    expect(result.totalVertexCount).toBe(sumVertices);
+  });
+
+  it("sums layer triangles to total", () => {
+    const dimensions = { width: 32, height: 32 };
+    const depth = new Float32Array(dimensions.width * dimensions.height);
+    for (let i = 0; i < depth.length; i++) {
+      depth[i] = i / (depth.length - 1);
+    }
+
+    const result = generateMultiLayerMesh({ dimensions, normalizedDepth: depth });
+
+    const sumTriangles = result.layers.reduce((acc, l) => acc + l.triangleCount, 0);
+    expect(result.totalTriangleCount).toBe(sumTriangles);
+  });
+
+  it("applies layer spacing offsets", () => {
+    const dimensions = { width: 16, height: 16 };
+    const depth = new Float32Array(dimensions.width * dimensions.height);
+    for (let i = 0; i < depth.length; i++) {
+      depth[i] = i / (depth.length - 1);
+    }
+
+    const spacing = 0.05;
+    const result = generateMultiLayerMesh({
+      dimensions,
+      normalizedDepth: depth,
+      layerSpacing: spacing,
+    });
+
+    const foreground = result.layers.find((l) => l.layerName === "foreground");
+    const midground = result.layers.find((l) => l.layerName === "midground");
+    const background = result.layers.find((l) => l.layerName === "background");
+
+    expect(foreground?.zOffset).toBe(spacing);
+    expect(midground?.zOffset).toBe(0);
+    expect(background?.zOffset).toBe(-spacing);
+  });
+
+  it("records generation time", () => {
+    const dimensions = { width: 16, height: 16 };
+    const depth = createFlatDepthBuffer(dimensions, 0.5);
+
+    const result = generateMultiLayerMesh({ dimensions, normalizedDepth: depth });
+
+    expect(result.generationTimeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("uses custom thresholds when provided", () => {
+    const dimensions = { width: 64, height: 64 };
+    const depth = createFlatDepthBuffer(dimensions, 0.15);
+    const customThresholds = {
+      foreground: { min: 0.0, max: 0.5 },
+      midground: { min: 0.5, max: 0.8 },
+      background: { min: 0.8, max: 1.0 },
+    };
+
+    const result = generateMultiLayerMesh({
+      dimensions,
+      normalizedDepth: depth,
+      thresholds: customThresholds,
+    });
+
+    const foreground = result.layers.find((l) => l.layerName === "foreground");
+    expect(foreground).not.toBeNull();
+    expect(foreground?.vertexCount).toBeGreaterThan(0);
   });
 });
