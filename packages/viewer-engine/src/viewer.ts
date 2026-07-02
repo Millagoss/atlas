@@ -6,6 +6,8 @@ import {
   DirectionalLight,
   Mesh,
   PlaneGeometry,
+  BufferGeometry,
+  Float32BufferAttribute,
   MeshStandardMaterial,
   BoxGeometry,
   Color,
@@ -203,14 +205,19 @@ export class Viewer {
     sceneRoot.userData = { nodeId: spatialScene.root.id };
 
     for (const childNode of spatialScene.root.children) {
-      const childGroup = this.createNodeMesh(childNode, maxDim, aspect);
+      const childGroup = this.createNodeMesh(childNode, maxDim, aspect, spatialScene);
       sceneRoot.add(childGroup);
     }
 
     parent.add(sceneRoot);
   }
 
-  private createNodeMesh(node: SpatialSceneNode, maxDim: number, aspect: number): Group {
+  private createNodeMesh(
+    node: SpatialSceneNode,
+    maxDim: number,
+    aspect: number,
+    spatialScene: SpatialScene,
+  ): Group {
     const group = new Group();
     group.name = node.name;
     group.userData = { nodeId: node.id };
@@ -231,12 +238,13 @@ export class Viewer {
         break;
       }
       case "depth-field": {
-        const geometry = new PlaneGeometry(aspect, 1);
+        const geometry =
+          this.createDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
         const material = new MeshStandardMaterial({
           color: new Color(0x8b5cf6),
           roughness: 0.7,
           metalness: 0.05,
-          wireframe: true,
+          flatShading: false,
         });
         mesh = new Mesh(geometry, material);
         mesh.position.z = -0.5;
@@ -257,11 +265,34 @@ export class Viewer {
     group.add(mesh);
 
     for (const child of node.children) {
-      const childGroup = this.createNodeMesh(child, maxDim, aspect);
+      const childGroup = this.createNodeMesh(child, maxDim, aspect, spatialScene);
       group.add(childGroup);
     }
 
     return group;
+  }
+
+  private createDepthFieldGeometry(spatialScene: SpatialScene): BufferGeometry | null {
+    const meta = spatialScene.metadata;
+    const positions = meta["meshPositions"];
+    const normals = meta["meshNormals"];
+    const indices = meta["meshIndices"];
+
+    if (!Array.isArray(positions) || !Array.isArray(normals) || !Array.isArray(indices)) {
+      return null;
+    }
+    if (positions.length === 0 || normals.length === 0 || indices.length === 0) {
+      return null;
+    }
+
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
+    geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
+    geometry.setIndex(indices);
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+
+    return geometry;
   }
 
   private startRenderLoop(): void {

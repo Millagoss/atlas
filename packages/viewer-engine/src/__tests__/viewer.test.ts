@@ -172,6 +172,14 @@ vi.mock("three", () => {
     })),
     Mesh: MockMesh,
     PlaneGeometry: vi.fn().mockImplementation(() => ({ dispose: vi.fn() })),
+    BufferGeometry: vi.fn().mockImplementation(() => ({
+      dispose: vi.fn(),
+      setAttribute: vi.fn(),
+      setIndex: vi.fn(),
+      computeBoundingBox: vi.fn(),
+      computeBoundingSphere: vi.fn(),
+    })),
+    Float32BufferAttribute: vi.fn(),
     BoxGeometry: vi.fn().mockImplementation(() => ({ dispose: vi.fn() })),
     MeshStandardMaterial: vi.fn().mockImplementation(() => ({
       dispose: vi.fn(),

@@ -107,6 +107,16 @@ describe("MockDepthProvider", () => {
     expect(Object.isFrozen(depth.dimensions)).toBe(true);
   });
 
+  it("records normalized depth buffer in metadata", async () => {
+    const provider = createMockDepthProvider();
+    const image = makeImage();
+    const depth = await provider.generate(image);
+
+    const normalizedDepth = depth.metadata["normalizedDepth"];
+    expect(normalizedDepth).toBeInstanceOf(Float32Array);
+    expect((normalizedDepth as Float32Array).length).toBe(DIMS.width * DIMS.height);
+  });
+
   it("adapts to varying image dimensions", async () => {
     const provider = createMockDepthProvider();
     const small = makeImage("s", { width: 64, height: 64 });

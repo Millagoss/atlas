@@ -8,6 +8,20 @@ function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
+/** Normalize a depth buffer to the 0–1 range using min/max statistics. */
+export function normalizeDepthMap(depth: Float32Array): Float32Array {
+  const stats = computeDepthStatistics(depth);
+  const range = stats.maxDepth - stats.minDepth || 1;
+  const out = new Float32Array(depth.length);
+
+  for (let i = 0; i < depth.length; i++) {
+    const value = depth[i] ?? 0;
+    out[i] = Math.max(0, Math.min(1, (value - stats.minDepth) / range));
+  }
+
+  return out;
+}
+
 /** Compute min/max/mean over a depth buffer. */
 export function computeDepthStatistics(depth: Float32Array): DepthStatistics {
   if (depth.length === 0) {

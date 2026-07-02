@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createSceneBuilder, type SpatialSceneBuilder } from "../index.js";
 import {
   createImageAsset,
@@ -8,6 +8,7 @@ import {
   type ImageAsset,
   type DepthAsset,
 } from "@atlas/shared";
+import { createFlatDepthBuffer } from "../mesh.js";
 
 const DIMS: Dimensions = { width: 320, height: 240 };
 
@@ -15,10 +16,10 @@ function makeImage(id = "img-001"): ImageAsset {
   return createImageAsset({ mimeType: "image/png", dimensions: DIMS, id });
 }
 
-function makeDepth(id = "depth-001", sourceImageId = "img-001"): DepthAsset {
+function makeDepth(id = "depth-001", sourceImageId = "img-001", dimensions = DIMS): DepthAsset {
   return createDepthAsset({
     mimeType: "application/octet-stream",
-    dimensions: DIMS,
+    dimensions,
     id,
     metadata: {
       sourceImageId,
@@ -26,6 +27,7 @@ function makeDepth(id = "depth-001", sourceImageId = "img-001"): DepthAsset {
       minDepth: 0.5,
       maxDepth: 8.2,
       meanDepth: 4.35,
+      normalizedDepth: createFlatDepthBuffer(dimensions, 0.5),
     },
   });
 }
@@ -136,14 +138,58 @@ describe("DefaultSceneBuilder", () => {
       dimensions: largeDims,
       id: "big",
     });
-    const largeDepth = createDepthAsset({
-      mimeType: "application/octet-stream",
-      dimensions: largeDims,
-      metadata: { sourceImageId: "big" },
-    });
+    const largeDepth = makeDepth("big-depth", "big", largeDims);
 
     const scene = await builder.build(largeImage, largeDepth);
 
     expect(scene.dimensions).toEqual(largeDims);
+    expect(scene.metadata["meshSegmentsX"]).toBe(512);
+    expect(scene.metadata["meshSegmentsY"]).toBe(288);
+  });
+
+  it("records adaptive mesh statistics in metadata", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const builder = createSceneBuilder();
+    const scene = await builder.build(makeImage(), makeDepth());
+
+    expect(scene.metadata["meshSegmentsX"]).toBe(128);
+    expect(scene.metadata["meshSegmentsY"]).toBe(96);
+    expect(typeof scene.metadata["meshVertexCount"]).toBe("number");
+    expect(typeof scene.metadata["meshTriangleCount"]).toBe("number");
+    expect(typeof scene.metadata["meshGenerationTimeMs"]).toBe("number");
+    expect(Array.isArray(scene.metadata["meshPositions"])).toBe(true);
+    expect(Array.isArray(scene.metadata["meshNormals"])).toBe(true);
+    expect(Array.isArray(scene.metadata["meshIndices"])).toBe(true);
+    const boundsMin = scene.metadata["meshBoundsMin"] as Record<string, unknown>;
+    const boundsMax = scene.metadata["meshBoundsMax"] as Record<string, unknown>;
+    expect(typeof boundsMin["x"]).toBe("number");
+    expect(typeof boundsMin["y"]).toBe("number");
+    expect(typeof boundsMin["z"]).toBe("number");
+    expect(typeof boundsMax["x"]).toBe("number");
+    expect(typeof boundsMax["y"]).toBe("number");
+    expect(typeof boundsMax["z"]).toBe("number");
+
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Scene Engine] Mesh Generation Started");
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Scene Engine] Mesh Generated");
+
+    logSpy.mockRestore();
+  });
+
+  it("increases mesh resolution for larger images", async () => {
+    const builder = createSceneBuilder();
+    const smallDims = { width: 640, height: 480 };
+    const largeDims = { width: 2000, height: 1500 };
+    const smallScene = await builder.build(
+      createImageAsset({ mimeType: "image/png", dimensions: smallDims, id: "small" }),
+      makeDepth("small-depth", "small", smallDims),
+    );
+    const largeScene = await builder.build(
+      createImageAsset({ mimeType: "image/png", dimensions: largeDims, id: "large" }),
+      makeDepth("large-depth", "large", largeDims),
+    );
+
+    const smallSegments = Number(smallScene.metadata["meshSegmentsX"]);
+    const largeSegments = Number(largeScene.metadata["meshSegmentsX"]);
+    expect(largeSegments).toBeGreaterThan(smallSegments);
   });
 });

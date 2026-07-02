@@ -1,13 +1,17 @@
 // @atlas/scene-engine/builder — SpatialScene construction.
 //
 // The builder is the seam that turns an image + depth pair into the canonical
-// {@link SpatialScene} consumed by the viewer. C05 ships a deterministic
-// builder that constructs a minimal scene graph; future builders can add
-// real geometry subdivision, reprojecting, or mesh-from-depth logic behind the
-// same interface.
+// {@link SpatialScene} consumed by the viewer. It constructs a scene graph and
+// generates an adaptive displaced mesh from the normalized depth map.
 
 import type { DepthAsset, ImageAsset, SpatialScene, SpatialSceneNode } from "@atlas/shared";
 import { createSpatialScene, generateId } from "@atlas/shared";
+import {
+  createFlatDepthBuffer,
+  generateAdaptiveMesh,
+  readNormalizedDepth,
+  type MeshGeometryData,
+} from "./mesh.js";
 
 /**
  * Strategy that builds a {@link SpatialScene} from an {@link ImageAsset} and a
@@ -18,22 +22,48 @@ export interface SpatialSceneBuilder {
   build(image: ImageAsset, depth: DepthAsset): Promise<SpatialScene>;
 }
 
+export interface SceneBuilderOptions {
+  /** Vertical displacement scale applied to normalized depth values. */
+  readonly verticalScale?: number;
+}
+
+function serializeMeshGeometry(mesh: MeshGeometryData): Record<string, unknown> {
+  return {
+    meshSegmentsX: mesh.resolution.segmentsX,
+    meshSegmentsY: mesh.resolution.segmentsY,
+    meshVertexCount: mesh.vertexCount,
+    meshTriangleCount: mesh.triangleCount,
+    meshPositions: Array.from(mesh.positions),
+    meshNormals: Array.from(mesh.normals),
+    meshIndices: Array.from(mesh.indices),
+    meshBoundsMin: mesh.bounds.min,
+    meshBoundsMax: mesh.bounds.max,
+  };
+}
+
+function resolveNormalizedDepth(depth: DepthAsset): Float32Array {
+  const fromAsset = readNormalizedDepth(depth.metadata["normalizedDepth"], depth.dimensions);
+  if (fromAsset) return fromAsset;
+
+  const mean = depth.metadata["meanDepth"];
+  const fallbackValue =
+    typeof mean === "number" && Number.isFinite(mean) ? Math.max(0, Math.min(1, mean / 10)) : 0.5;
+  return createFlatDepthBuffer(depth.dimensions, fallbackValue);
+}
+
 /**
  * Default deterministic scene builder.
  *
- * Constructs a minimal scene graph:
- *
- * ```
- * root
- * ├─ image-plane    (textured quad wrapping the source image)
- * └─ depth-field    (depth-driven displacement surface reference)
- * ```
- *
- * The graph is intentionally simple — it just needs to be valid, inspectable,
- * and stable so the viewer and tests can assert on its shape. Real geometry
- * generation is a future capability.
+ * Constructs a scene graph with an adaptive depth-displaced mesh stored in
+ * scene metadata for the viewer to consume.
  */
 export class DefaultSceneBuilder implements SpatialSceneBuilder {
+  private readonly verticalScale: number;
+
+  constructor(options: SceneBuilderOptions = {}) {
+    this.verticalScale = options.verticalScale ?? 0.35;
+  }
+
   build(image: ImageAsset, depth: DepthAsset): Promise<SpatialScene> {
     const start = Date.now();
 
@@ -55,6 +85,24 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
 
     const nodeCount = 3;
 
+    console.log("[Atlas Scene Engine] Mesh Generation Started");
+
+    const normalizedDepth = resolveNormalizedDepth(depth);
+    const meshStart = Date.now();
+    const mesh = generateAdaptiveMesh({
+      dimensions: image.dimensions,
+      normalizedDepth,
+      verticalScale: this.verticalScale,
+    });
+    const meshGenerationTimeMs = Date.now() - meshStart;
+
+    console.log("[Atlas Scene Engine] Mesh Generated");
+    console.log("[Atlas Scene Engine] Vertex Count:", mesh.vertexCount);
+    console.log("[Atlas Scene Engine] Triangle Count:", mesh.triangleCount);
+    console.log("[Atlas Scene Engine] Generation Duration:", `${String(meshGenerationTimeMs)}ms`);
+
+    const meshMetadata = serializeMeshGeometry(mesh);
+
     const scene = createSpatialScene({
       mimeType: "application/json",
       dimensions: image.dimensions,
@@ -68,6 +116,9 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
         depthMaxDepth: depth.metadata["maxDepth"] ?? null,
         depthMeanDepth: depth.metadata["meanDepth"] ?? null,
         depthProvider: depth.metadata["provider"] ?? null,
+        meshVerticalScale: this.verticalScale,
+        meshGenerationTimeMs,
+        ...meshMetadata,
       },
     });
 
@@ -76,6 +127,14 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
 }
 
 /** Factory: create the default {@link SpatialSceneBuilder}. */
-export function createSceneBuilder(): SpatialSceneBuilder {
-  return new DefaultSceneBuilder();
+export function createSceneBuilder(options?: SceneBuilderOptions): SpatialSceneBuilder {
+  return new DefaultSceneBuilder(options);
 }
+
+export type { BoundingBox, MeshGeometryData, MeshResolution } from "./mesh.js";
+export {
+  computeBoundingBox,
+  computeMeshResolution,
+  generateAdaptiveMesh,
+  selectMaxMeshSegments,
+} from "./mesh.js";

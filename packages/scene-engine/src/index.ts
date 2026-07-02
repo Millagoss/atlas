@@ -16,5 +16,13 @@ export function createSceneGraph(): { root: SceneNode } {
   return { root: { id: "root", name: "Root", children: [] } };
 }
 
-export type { SpatialSceneBuilder } from "./builder.js";
-export { DefaultSceneBuilder, createSceneBuilder } from "./builder.js";
+export type { SpatialSceneBuilder, SceneBuilderOptions } from "./builder.js";
+export {
+  DefaultSceneBuilder,
+  createSceneBuilder,
+  computeBoundingBox,
+  computeMeshResolution,
+  generateAdaptiveMesh,
+  selectMaxMeshSegments,
+} from "./builder.js";
+export type { BoundingBox, MeshGeometryData, MeshResolution } from "./builder.js";

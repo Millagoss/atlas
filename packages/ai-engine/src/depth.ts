@@ -8,6 +8,27 @@
 import type { DepthAsset, ImageAsset } from "@atlas/shared";
 import { createDepthAsset } from "@atlas/shared";
 
+/** Metadata key for the normalized per-pixel depth buffer (0–1). */
+export const NORMALIZED_DEPTH_METADATA_KEY = "normalizedDepth" as const;
+
+function generateDeterministicDepthBuffer(
+  width: number,
+  height: number,
+  seed: number,
+): Float32Array {
+  const buffer = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const u = x / Math.max(width - 1, 1);
+      const v = y / Math.max(height - 1, 1);
+      const wave = Math.sin((u + v + seed * 0.001) * Math.PI * 2) * 0.5 + 0.5;
+      buffer[i] = Math.max(0, Math.min(1, wave));
+    }
+  }
+  return buffer;
+}
+
 /**
  * Strategy that transforms an {@link ImageAsset} into a {@link DepthAsset}.
  *
@@ -42,6 +63,7 @@ export class MockDepthProvider implements DepthProvider {
     const minDepth = round3(0.1 + ((seed % 1000) / 1000) * 0.9);
     const maxDepth = round3(10 + (seed % 900) / 100);
     const meanDepth = round3((minDepth + maxDepth) / 2);
+    const normalizedDepth = generateDeterministicDepthBuffer(width, height, seed);
 
     return Promise.resolve(
       createDepthAsset({
@@ -53,6 +75,7 @@ export class MockDepthProvider implements DepthProvider {
           minDepth,
           maxDepth,
           meanDepth,
+          normalizedDepth,
           deterministic: true,
         },
       }),

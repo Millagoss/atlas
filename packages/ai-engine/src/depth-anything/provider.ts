@@ -8,6 +8,7 @@ import { createConsoleDepthLogger, type DepthInferenceLogger } from "./logger.js
 import {
   computeDepthStatistics,
   depthMapToPreviewDataUrl,
+  normalizeDepthMap,
   resizeDepthMap,
   validateDepthOutput,
 } from "./postprocess.js";
@@ -144,6 +145,7 @@ export class DepthAnythingProvider implements DepthProvider {
         image.dimensions.height,
       );
       const stats = computeDepthStatistics(resized);
+      const normalizedDepth = normalizeDepthMap(resized);
       const preview = depthMapToPreviewDataUrl(
         resized,
         image.dimensions.width,
@@ -162,6 +164,7 @@ export class DepthAnythingProvider implements DepthProvider {
           minDepth: stats.minDepth,
           maxDepth: stats.maxDepth,
           meanDepth: stats.meanDepth,
+          normalizedDepth,
           modelStatus: "ready",
           executionBackend: session.backend,
           inferenceDurationMs: this.lastInferenceDurationMs,
