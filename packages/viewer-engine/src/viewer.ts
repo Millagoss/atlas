@@ -65,6 +65,7 @@ export class Viewer {
   private rendererSettings: RendererSettings | null = null;
   private lightingConfig: LightingConfig;
   private debugEnabled: boolean;
+  private lastFrameTime = 0;
 
   constructor(private readonly config: ViewerConfig) {
     this.lightingConfig = { ...DEFAULT_LIGHTING_CONFIG, ...config.lighting };
@@ -117,6 +118,7 @@ export class Viewer {
     this.controls = new CameraControls(this.camera, this.canvas);
     this.controls.enable();
 
+    this.lastFrameTime = 0;
     this.startRenderLoop();
     console.log("[Atlas Viewer] Renderer Initialized");
   }
@@ -149,10 +151,23 @@ export class Viewer {
 
   getDiagnostics(): ViewerDiagnostics | null {
     if (!this.rendererSettings) return null;
+
+    const camState = this.controls?.cameraState ?? null;
+
     return {
       renderer: this.rendererSettings,
       lighting: this.lightingConfig,
       shadowsEnabled: this.shadowsEnabled,
+      camera: camState
+        ? {
+            position: { ...camState.position },
+            target: { ...camState.target },
+            distance: camState.distance,
+            fov: camState.fov,
+            boundingRadius: camState.boundingRadius,
+            isTransitioning: camState.isTransitioning,
+          }
+        : null,
     };
   }
 
@@ -544,8 +559,14 @@ export class Viewer {
     if (!this.renderer || !this.scene || !this.camera) return;
     if (typeof requestAnimationFrame === "undefined") return;
 
-    const animate = () => {
+    const animate = (time: number) => {
       if (this.disposed) return;
+
+      const delta = this.lastFrameTime > 0 ? time - this.lastFrameTime : 0;
+      this.lastFrameTime = time;
+
+      this.controls?.update(delta);
+
       if (this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
       }
@@ -567,4 +588,9 @@ export function createViewer(config: ViewerConfig): Viewer {
   return new Viewer(config);
 }
 
-export type { ViewerDiagnostics, LightingConfig, RendererSettings } from "./rendering.js";
+export type {
+  ViewerDiagnostics,
+  LightingConfig,
+  RendererSettings,
+  CameraDiagnostics,
+} from "./rendering.js";

@@ -57,3 +57,68 @@ describe("CameraControls framing", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("CameraControls transitions", () => {
+  it("update returns false when no transition is active", async () => {
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const { CameraControls } = await import("../camera-controls.js");
+    const camera = {
+      position: { x: 0, y: 0, z: 5, copy: vi.fn(), set: vi.fn() },
+      lookAt: vi.fn(),
+      fov: 50,
+      up: { x: 0, y: 1, z: 0 },
+    };
+    const el = {
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+
+    const controls = new CameraControls(camera as never, el as never);
+    expect(controls.update(16)).toBe(false);
+    expect(controls.isTransitioning).toBe(false);
+
+    controls.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("cameraState includes fov and boundingRadius", async () => {
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const { CameraControls } = await import("../camera-controls.js");
+    const camera = {
+      position: { x: 0, y: 0, z: 5, copy: vi.fn(), set: vi.fn() },
+      lookAt: vi.fn(),
+      fov: 50,
+      up: { x: 0, y: 1, z: 0 },
+    };
+    const el = {
+      clientWidth: 800,
+      clientHeight: 600,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+
+    const controls = new CameraControls(camera as never, el as never);
+    const state = controls.cameraState;
+
+    expect(state.fov).toBe(50);
+    expect(state.boundingRadius).toBeNull();
+    expect(typeof state.isTransitioning).toBe("boolean");
+
+    controls.dispose();
+    vi.unstubAllGlobals();
+  });
+});

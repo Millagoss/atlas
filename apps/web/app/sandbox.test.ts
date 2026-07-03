@@ -91,7 +91,10 @@ describe("sandbox state store", () => {
       position: { x: 1.5, y: 2.5, z: 3.5 },
       target: { x: 0, y: 0, z: 0 },
       distance: 5.0,
+      fov: 50,
+      boundingRadius: 1.05,
       boundingBox: { width: 1.78, height: 1.0, depth: 0.35 },
+      isTransitioning: false,
     };
     const next = sandboxReducer(initialState, { type: "SET_CAMERA_STATE", payload: state });
     expect(next.cameraState).toEqual(state);
@@ -104,7 +107,10 @@ describe("sandbox state store", () => {
         position: { x: 1, y: 1, z: 1 },
         target: { x: 0, y: 0, z: 0 },
         distance: 3,
+        fov: 50,
+        boundingRadius: null,
         boundingBox: null,
+        isTransitioning: false,
       },
     });
     const next = sandboxReducer(withState, { type: "SET_CAMERA_STATE", payload: null });
@@ -144,6 +150,7 @@ describe("sandbox state store", () => {
         directionalPosition: { x: 3, y: 8, z: 5 },
       },
       shadowsEnabled: true,
+      camera: null,
     };
     const next = sandboxReducer(initialState, {
       type: "SET_VIEWER_DIAGNOSTICS",
@@ -173,6 +180,7 @@ describe("sandbox state store", () => {
           directionalPosition: { x: 1, y: 2, z: 3 },
         },
         shadowsEnabled: false,
+        camera: null,
       },
     });
     const next = sandboxReducer(withDiag, { type: "SET_VIEWER_DIAGNOSTICS", payload: null });

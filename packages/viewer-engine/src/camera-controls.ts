@@ -19,12 +19,23 @@ export interface CameraState {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
   readonly target: { readonly x: number; readonly y: number; readonly z: number };
   readonly distance: number;
+  readonly fov: number;
+  readonly boundingRadius: number | null;
   readonly boundingBox: BoundingBoxDimensions | null;
+  readonly isTransitioning: boolean;
 }
 
 export type NavigationMode = "idle" | "orbiting" | "panning" | "zooming";
 
 export type NavigationEvent = "navigation-started" | "navigation-ended";
+
+export type InteractionEvent =
+  | "orbit-start"
+  | "orbit-end"
+  | "zoom"
+  | "camera-reset"
+  | "transition-start"
+  | "transition-complete";
 
 export type NavigationCallback = (event: NavigationEvent, mode: NavigationMode) => void;
 
@@ -44,6 +55,29 @@ const ORBIT_SPEED = 2.5;
 const PAN_SPEED = 1.0;
 const ZOOM_SPEED = 1.0;
 
+const TRANSITION_DURATION_MS = 800;
+
+interface CameraTransition {
+  startRadius: number;
+  startPhi: number;
+  startTheta: number;
+  startTarget: Vector3;
+  endRadius: number;
+  endPhi: number;
+  endTheta: number;
+  endTarget: Vector3;
+  elapsed: number;
+  duration: number;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function lerpScalar(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
 export class CameraControls {
   private camera: PerspectiveCamera;
   private domElement: HTMLElement;
@@ -53,11 +87,18 @@ export class CameraControls {
   private disposed = false;
   private lastFraming: FramingParams | null = null;
   private lastBoundingBox: BoundingBoxDimensions | null = null;
+  private lastBoundingRadius: number | null = null;
+  private sceneAdaptiveLimits: { minDistance: number; maxDistance: number } | null = null;
 
   private isDragging = false;
   private previousMouse = new Vector2();
   private currentMouse = new Vector2();
   private currentMode: NavigationMode = "idle";
+
+  private transition: CameraTransition | null = null;
+
+  // Pre-allocated vectors for transition updates (avoid per-frame allocation)
+  private readonly _transitionTarget = new Vector3();
 
   private onMouseDown: (event: MouseEvent) => void;
   private onMouseMove: (event: MouseEvent) => void;
@@ -85,6 +126,10 @@ export class CameraControls {
     return this.currentMode;
   }
 
+  get isTransitioning(): boolean {
+    return this.transition !== null;
+  }
+
   get cameraState(): CameraState {
     return {
       position: {
@@ -98,7 +143,10 @@ export class CameraControls {
         z: roundTo(this.target.z, 2),
       },
       distance: roundTo(this.spherical.radius, 2),
+      fov: this.camera.fov,
+      boundingRadius: this.lastBoundingRadius,
       boundingBox: this.lastBoundingBox,
+      isTransitioning: this.isTransitioning,
     };
   }
 
@@ -140,40 +188,85 @@ export class CameraControls {
     this.listeners.delete(cb);
   }
 
+  /**
+   * Tick the transition forward by `deltaMs` milliseconds.
+   * Called from the viewer render loop. Returns true while a transition is active.
+   */
+  update(deltaMs: number): boolean {
+    if (!this.transition) return false;
+
+    const t = this.transition;
+    t.elapsed += deltaMs;
+    const progress = Math.min(t.elapsed / t.duration, 1);
+    const eased = easeInOutCubic(progress);
+
+    this._transitionTarget.set(
+      lerpScalar(t.startTarget.x, t.endTarget.x, eased),
+      lerpScalar(t.startTarget.y, t.endTarget.y, eased),
+      lerpScalar(t.startTarget.z, t.endTarget.z, eased),
+    );
+    this.target.copy(this._transitionTarget);
+
+    this.spherical.radius = lerpScalar(t.startRadius, t.endRadius, eased);
+    this.spherical.phi = lerpScalar(t.startPhi, t.endPhi, eased);
+    this.spherical.theta = lerpScalar(t.startTheta, t.endTheta, eased);
+
+    this.updateCameraFromSpherical();
+
+    if (progress >= 1) {
+      this.transition = null;
+      console.log("[Atlas Viewer] Camera Transition Completed");
+      return false;
+    }
+    return true;
+  }
+
   resetForScene(object: Object3D): void {
     if (this.disposed) return;
 
+    this.interruptTransition();
+
     const box = new Box3().setFromObject(object);
+    let framing: FramingParams;
+
     if (box.isEmpty()) {
-      this.applyFraming({
+      framing = {
         center: { x: 0, y: 0, z: 0 },
         size: { width: 1, height: 1, depth: 0.5 },
         distance: 5,
         phi: DEFAULT_FRAMING_PHI,
         theta: DEFAULT_FRAMING_THETA,
-      });
+      };
     } else {
       const min = box.min;
       const max = box.max;
       const viewportAspect =
         this.domElement.clientWidth / Math.max(this.domElement.clientHeight, 1);
-      const framing = computeFramingParams(
+      framing = computeFramingParams(
         { x: min.x, y: min.y, z: min.z },
         { x: max.x, y: max.y, z: max.z },
         this.camera.fov,
         viewportAspect,
       );
-      this.applyFraming(framing);
     }
 
+    this.lastFraming = framing;
+    this.lastBoundingBox = framing.size;
+    this.lastBoundingRadius = computeBoundingRadius(framing.size);
+    this.updateSceneAdaptiveLimits(framing);
+    this.transitionToFraming(framing);
+
     console.log("[Atlas Viewer] Scene Framed");
+    console.log("[Atlas Viewer] Orbit Target Updated");
   }
 
   resetCamera(): void {
     if (this.disposed) return;
 
+    this.interruptTransition();
+
     if (this.lastFraming) {
-      this.applyFraming(this.lastFraming);
+      this.transitionToFraming(this.lastFraming);
     } else {
       this.target.set(0, 0, 0);
       this.spherical.set(5, DEFAULT_FRAMING_PHI, DEFAULT_FRAMING_THETA);
@@ -185,16 +278,47 @@ export class CameraControls {
 
   dispose(): void {
     this.disable();
+    this.interruptTransition();
     this.listeners.clear();
     this.disposed = true;
   }
 
-  private applyFraming(framing: FramingParams): void {
-    this.lastFraming = framing;
-    this.lastBoundingBox = framing.size;
-    this.target.set(framing.center.x, framing.center.y, framing.center.z);
-    this.spherical.set(framing.distance, framing.phi, framing.theta);
-    this.updateCameraFromSpherical();
+  private interruptTransition(): void {
+    if (this.transition) {
+      this.transition = null;
+    }
+  }
+
+  private transitionToFraming(framing: FramingParams): void {
+    this.transition = {
+      startRadius: this.spherical.radius,
+      startPhi: this.spherical.phi,
+      startTheta: this.spherical.theta,
+      startTarget: this.target.clone(),
+      endRadius: framing.distance,
+      endPhi: framing.phi,
+      endTheta: framing.theta,
+      endTarget: new Vector3(framing.center.x, framing.center.y, framing.center.z),
+      elapsed: 0,
+      duration: TRANSITION_DURATION_MS,
+    };
+    console.log("[Atlas Viewer] Camera Transition Started");
+  }
+
+  private updateSceneAdaptiveLimits(framing: FramingParams): void {
+    const radius = computeBoundingRadius(framing.size);
+    this.sceneAdaptiveLimits = {
+      minDistance: Math.max(ORBIT_LIMITS.minDistance, radius * 0.3),
+      maxDistance: Math.min(ORBIT_LIMITS.maxDistance, radius * 10),
+    };
+  }
+
+  private getEffectiveMinDistance(): number {
+    return this.sceneAdaptiveLimits?.minDistance ?? ORBIT_LIMITS.minDistance;
+  }
+
+  private getEffectiveMaxDistance(): number {
+    return this.sceneAdaptiveLimits?.maxDistance ?? ORBIT_LIMITS.maxDistance;
   }
 
   private emit(event: NavigationEvent): void {
@@ -206,8 +330,10 @@ export class CameraControls {
   private startInteraction(mode: NavigationMode): void {
     if (this.currentMode === "idle") {
       this.currentMode = mode;
+      this.interruptTransition();
       this.emit("navigation-started");
-      console.log("[Atlas Viewer] Navigation Started");
+      console.log("[Atlas Viewer] User Interaction Started");
+      if (mode === "orbiting") console.log("[Atlas Viewer] Orbit Start");
     } else {
       this.currentMode = mode;
     }
@@ -215,10 +341,12 @@ export class CameraControls {
 
   private endInteraction(): void {
     if (this.currentMode !== "idle") {
+      const wasOrbiting = this.currentMode === "orbiting";
       this.currentMode = "idle";
       this.isDragging = false;
       this.emit("navigation-ended");
-      console.log("[Atlas Viewer] Navigation Ended");
+      if (wasOrbiting) console.log("[Atlas Viewer] Orbit End");
+      console.log("[Atlas Viewer] User Interaction Ended");
     }
     window.removeEventListener("mousemove", this.onMouseMove);
     window.removeEventListener("mouseup", this.onMouseUp);
@@ -273,19 +401,22 @@ export class CameraControls {
     if (this.disposed || !this.enabled) return;
 
     event.preventDefault();
+    this.interruptTransition();
     const wasIdle = this.currentMode === "idle";
     this.currentMode = "zooming";
 
     if (wasIdle) {
       this.emit("navigation-started");
+      console.log("[Atlas Viewer] User Interaction Started");
     }
+    console.log("[Atlas Viewer] Zoom");
 
     const delta = Math.sign(event.deltaY) * ZOOM_SPEED * 0.2;
     this.spherical.radius += delta;
     this.spherical.radius = MathUtils.clamp(
       this.spherical.radius,
-      ORBIT_LIMITS.minDistance,
-      ORBIT_LIMITS.maxDistance,
+      this.getEffectiveMinDistance(),
+      this.getEffectiveMaxDistance(),
     );
     this.updateCameraFromSpherical();
 
@@ -295,7 +426,7 @@ export class CameraControls {
         if (this.currentMode === "zooming") {
           this.currentMode = "idle";
           this.emit("navigation-ended");
-          console.log("[Atlas Viewer] Navigation Ended");
+          console.log("[Atlas Viewer] User Interaction Ended");
         }
       }, 300);
     } else {
@@ -305,7 +436,7 @@ export class CameraControls {
         if (this.currentMode === "zooming") {
           this.currentMode = "idle";
           this.emit("navigation-ended");
-          console.log("[Atlas Viewer] Navigation Ended");
+          console.log("[Atlas Viewer] User Interaction Ended");
         }
       }, 300);
     }
@@ -348,6 +479,12 @@ export class CameraControls {
     this.camera.position.copy(position);
     this.camera.lookAt(this.target);
   }
+}
+
+function computeBoundingRadius(size: BoundingBoxDimensions): number {
+  return (
+    Math.sqrt(size.width * size.width + size.height * size.height + size.depth * size.depth) / 2
+  );
 }
 
 function roundTo(value: number, decimals: number): number {

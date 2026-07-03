@@ -5,6 +5,7 @@ export type {
   ViewerDiagnostics,
   LightingConfig,
   RendererSettings,
+  CameraDiagnostics,
 } from "./viewer.js";
 export {
   DEFAULT_LIGHTING_CONFIG,
@@ -19,6 +20,7 @@ export type {
   NavigationMode,
   NavigationEvent,
   NavigationCallback,
+  InteractionEvent,
 } from "./camera-controls.js";
 export {
   computeFitDistance,

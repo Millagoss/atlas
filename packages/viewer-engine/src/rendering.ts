@@ -32,10 +32,20 @@ export interface RendererSettings {
   antialias: boolean;
 }
 
+export interface CameraDiagnostics {
+  position: { x: number; y: number; z: number };
+  target: { x: number; y: number; z: number };
+  distance: number;
+  fov: number;
+  boundingRadius: number | null;
+  isTransitioning: boolean;
+}
+
 export interface ViewerDiagnostics {
   renderer: RendererSettings;
   lighting: LightingConfig;
   shadowsEnabled: boolean;
+  camera: CameraDiagnostics | null;
 }
 
 export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {

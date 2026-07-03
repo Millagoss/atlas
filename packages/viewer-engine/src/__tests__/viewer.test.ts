@@ -62,9 +62,20 @@ vi.mock("three", () => {
     x: ax,
     y: ay,
     z: az,
-    set: vi.fn(),
-    copy: vi.fn(function (this: Record<string, unknown>) {
+    set: vi.fn(function (this: Record<string, unknown>, nx: number, ny: number, nz: number) {
+      this["x"] = nx;
+      this["y"] = ny;
+      this["z"] = nz;
       return this;
+    }),
+    copy: vi.fn(function (this: Record<string, unknown>, src: Record<string, unknown>) {
+      this["x"] = src["x"];
+      this["y"] = src["y"];
+      this["z"] = src["z"];
+      return this;
+    }),
+    clone: vi.fn(function (this: Record<string, unknown>) {
+      return makeVec3Like(this["x"] as number, this["y"] as number, this["z"] as number);
     }),
     add: vi.fn(function (this: Record<string, unknown>) {
       return this;
@@ -221,6 +232,9 @@ vi.mock("three", () => {
       DEG2RAD: Math.PI / 180,
       degToRad: (deg: number) => (deg * Math.PI) / 180,
     },
+    AxesHelper: vi.fn(),
+    LineBasicMaterial: vi.fn(),
+    LineSegments: vi.fn(),
   };
 });
 
@@ -314,7 +328,7 @@ describe("Viewer", () => {
     logSpy.mockRestore();
   });
 
-  it("getDiagnostics returns renderer settings after init", async () => {
+  it("getDiagnostics returns renderer settings and camera info after init", async () => {
     const { Viewer } = await import("../viewer.js");
     const canvas = makeCanvas() as unknown as HTMLCanvasElement;
     const viewer = new Viewer({ canvas });
@@ -328,6 +342,10 @@ describe("Viewer", () => {
     expect(diag?.renderer.outputColorSpace).toBe("sRGB");
     expect(diag?.lighting.ambientIntensity).toBeGreaterThan(0);
     expect(typeof diag?.shadowsEnabled).toBe("boolean");
+    expect(diag?.camera).not.toBeNull();
+    expect(diag?.camera?.fov).toBe(50);
+    expect(typeof diag?.camera?.distance).toBe("number");
+    expect(typeof diag?.camera?.isTransitioning).toBe("boolean");
 
     viewer.dispose();
   });
@@ -477,6 +495,25 @@ describe("Viewer", () => {
     logSpy.mockRestore();
   });
 
+  it("logs scene framing and transition events on scene load", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(noop);
+
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    logSpy.mockClear();
+
+    viewer.loadScene(makeScene());
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Scene Framed");
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Orbit Target Updated");
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Camera Transition Started");
+
+    viewer.dispose();
+    logSpy.mockRestore();
+  });
+
   it("returns camera state after initialization", async () => {
     const { Viewer } = await import("../viewer.js");
     const canvas = {
@@ -496,6 +533,8 @@ describe("Viewer", () => {
     expect(state?.target.y).toBe(0);
     expect(state?.target.z).toBe(0);
     expect(state?.distance).toBeGreaterThan(0);
+    expect(state?.fov).toBe(50);
+    expect(typeof state?.isTransitioning).toBe("boolean");
 
     viewer.dispose();
   });
@@ -534,6 +573,25 @@ describe("Viewer", () => {
     logSpy.mockClear();
 
     viewer.resetCamera();
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Camera Reset");
+
+    viewer.dispose();
+    logSpy.mockRestore();
+  });
+
+  it("resetCamera after loadScene starts a transition", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(noop);
+
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    viewer.loadScene(makeScene());
+    logSpy.mockClear();
+
+    viewer.resetCamera();
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Camera Transition Started");
     expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Camera Reset");
 
     viewer.dispose();
@@ -633,5 +691,16 @@ describe("Viewer", () => {
     expect(childNames).toContain("depth-field");
 
     viewer.dispose();
+  });
+
+  it("diagnostics camera is null after dispose", async () => {
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    viewer.dispose();
+
+    expect(viewer.getDiagnostics()).toBeNull();
   });
 });
