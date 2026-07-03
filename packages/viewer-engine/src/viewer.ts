@@ -8,6 +8,9 @@ import {
   Float32BufferAttribute,
   BoxGeometry,
   Group,
+  AxesHelper,
+  LineBasicMaterial,
+  LineSegments,
   type Object3D,
   type Texture,
 } from "three";
@@ -45,6 +48,8 @@ export interface ViewerConfig {
   textureUrl?: string;
   /** Override default lighting values. */
   lighting?: Partial<LightingConfig>;
+  /** Enable debug visualisation (world axes, mesh axes, vertex normals). Default: false */
+  debug?: boolean;
 }
 
 export class Viewer {
@@ -59,9 +64,11 @@ export class Viewer {
   private shadowsEnabled = false;
   private rendererSettings: RendererSettings | null = null;
   private lightingConfig: LightingConfig;
+  private debugEnabled: boolean;
 
   constructor(private readonly config: ViewerConfig) {
     this.lightingConfig = { ...DEFAULT_LIGHTING_CONFIG, ...config.lighting };
+    this.debugEnabled = config.debug ?? false;
   }
 
   get canvas(): HTMLCanvasElement {
@@ -101,6 +108,11 @@ export class Viewer {
 
     this.sceneGroup = new Group();
     this.scene.add(this.sceneGroup);
+
+    if (this.debugEnabled) {
+      this.scene.add(new AxesHelper(2));
+      console.log("[Atlas Viewer] Debug Visualisation Enabled");
+    }
 
     this.controls = new CameraControls(this.camera, this.canvas);
     this.controls.enable();
@@ -328,7 +340,7 @@ export class Viewer {
     group.name = node.name;
     group.userData = { nodeId: node.id };
 
-    let mesh: Mesh;
+    let mesh: Mesh | undefined;
 
     if (node.name === "image-plane") {
       const geometry = new PlaneGeometry(aspect, 1);
@@ -359,6 +371,11 @@ export class Viewer {
       const geometry = new BoxGeometry(0.3, 0.3, 0.3);
       mesh = new Mesh(geometry, createMeshMaterial(null));
       group.add(mesh);
+    }
+
+    if (this.debugEnabled && mesh) {
+      group.add(new AxesHelper(0.5));
+      this.addNormalHelpers(group, mesh.geometry);
     }
 
     for (const child of node.children) {
@@ -432,7 +449,7 @@ export class Viewer {
       const x = positions[i * 3] ?? 0;
       const y = positions[i * 3 + 1] ?? 0;
       uvs[i * 2] = (x - min.x) / spanX;
-      uvs[i * 2 + 1] = 1 - (y - min.y) / spanY;
+      uvs[i * 2 + 1] = (y - min.y) / spanY;
     }
 
     return uvs;
@@ -467,7 +484,7 @@ export class Viewer {
     return geometry;
   }
 
-  /** Derive UVs from vertex positions with vertical flip to match image orientation. */
+  /** Derive UVs from vertex positions. */
   private computeMeshUvs(positions: unknown[], meta: Record<string, unknown>): Float32Array | null {
     const min = meta["meshBoundsMin"] as { x: number; y: number } | undefined;
     const max = meta["meshBoundsMax"] as { x: number; y: number } | undefined;
@@ -484,10 +501,43 @@ export class Viewer {
       const x = positions[i * 3] as number;
       const y = positions[i * 3 + 1] as number;
       uvs[i * 2] = (x - min.x) / spanX;
-      uvs[i * 2 + 1] = 1 - (y - min.y) / spanY;
+      uvs[i * 2 + 1] = (y - min.y) / spanY;
     }
 
     return uvs;
+  }
+
+  private addNormalHelpers(group: Group, geometry: BufferGeometry): void {
+    const posAttr = geometry.getAttribute("position");
+    const normAttr = geometry.getAttribute("normal");
+
+    const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
+    const vertexCount = posAttr.count;
+    if (vertexCount === 0) return;
+
+    const stride = Math.max(1, Math.floor(vertexCount / 200));
+    const lineVertices: number[] = [];
+
+    for (let i = 0; i < vertexCount; i += stride) {
+      const px = positions[i * 3] ?? 0;
+      const py = positions[i * 3 + 1] ?? 0;
+      const pz = positions[i * 3 + 2] ?? 0;
+      const nx = normals[i * 3] ?? 0;
+      const ny = normals[i * 3 + 1] ?? 0;
+      const nz = normals[i * 3 + 2] ?? 0;
+
+      const len = 0.05;
+      lineVertices.push(px, py, pz, px + nx * len, py + ny * len, pz + nz * len);
+    }
+
+    if (lineVertices.length < 6) return;
+
+    const lineGeo = new BufferGeometry();
+    lineGeo.setAttribute("position", new Float32BufferAttribute(new Float32Array(lineVertices), 3));
+    const lineMat = new LineBasicMaterial({ color: 0x00ff00, depthTest: true });
+    const lines = new LineSegments(lineGeo, lineMat);
+    group.add(lines);
   }
 
   private startRenderLoop(): void {
