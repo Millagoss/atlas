@@ -2,17 +2,14 @@ import {
   Scene,
   PerspectiveCamera,
   WebGLRenderer,
-  AmbientLight,
-  DirectionalLight,
   Mesh,
   PlaneGeometry,
   BufferGeometry,
   Float32BufferAttribute,
-  MeshStandardMaterial,
   BoxGeometry,
-  Color,
   Group,
   type Object3D,
+  type Texture,
 } from "three";
 import type { SpatialScene, SpatialSceneNode } from "@atlas/shared";
 import {
@@ -22,6 +19,20 @@ import {
   type NavigationCallback,
 } from "./camera-controls.js";
 import { validateSceneOrientation, formatOrientationResult } from "./orientation.js";
+import {
+  type LightingConfig,
+  type ViewerDiagnostics,
+  type RendererSettings,
+  DEFAULT_LIGHTING_CONFIG,
+  configureRenderer,
+  setupLighting,
+  configureShadows,
+  detectShadowSupport,
+  applyGradientBackground,
+  disposeSceneBackground,
+  loadSceneTexture,
+  createMeshMaterial,
+} from "./rendering.js";
 
 export type ViewerLifecycleEvent =
   "viewer:initialized" | "viewer:scene-loaded" | "viewer:scene-updated" | "viewer:disposed";
@@ -30,6 +41,10 @@ export interface ViewerConfig {
   canvas: HTMLCanvasElement;
   /** Show the original image plane (debug only). Default: false */
   showImagePlane?: boolean;
+  /** URL for the source image texture applied to displaced meshes. */
+  textureUrl?: string;
+  /** Override default lighting values. */
+  lighting?: Partial<LightingConfig>;
 }
 
 export class Viewer {
@@ -40,8 +55,14 @@ export class Viewer {
   private animationId: number | null = null;
   private disposed = false;
   private controls: CameraControls | null = null;
+  private sceneTexture: Texture | null = null;
+  private shadowsEnabled = false;
+  private rendererSettings: RendererSettings | null = null;
+  private lightingConfig: LightingConfig;
 
-  constructor(private readonly config: ViewerConfig) {}
+  constructor(private readonly config: ViewerConfig) {
+    this.lightingConfig = { ...DEFAULT_LIGHTING_CONFIG, ...config.lighting };
+  }
 
   get canvas(): HTMLCanvasElement {
     return this.config.canvas;
@@ -54,13 +75,13 @@ export class Viewer {
       canvas: this.canvas,
       antialias: true,
       alpha: false,
+      powerPreference: "high-performance",
     });
-    const dpr = typeof window !== "undefined" ? window.devicePixelRatio : 1;
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight, false);
-    this.renderer.setClearColor(new Color(0x1a1a2e));
+
+    this.rendererSettings = configureRenderer(this.renderer, this.canvas);
 
     this.scene = new Scene();
+    applyGradientBackground(this.scene);
 
     this.camera = new PerspectiveCamera(
       50,
@@ -71,12 +92,12 @@ export class Viewer {
     this.camera.position.set(0, 0, 5);
     this.camera.lookAt(0, 0, 0);
 
-    const ambient = new AmbientLight(0xffffff, 0.6);
-    this.scene.add(ambient);
+    const { directional } = setupLighting(this.scene, this.lightingConfig);
+    console.log("[Atlas Viewer] Lighting Configured");
 
-    const directional = new DirectionalLight(0xffffff, 0.8);
-    directional.position.set(2, 3, 4);
-    this.scene.add(directional);
+    const shadowSupported = detectShadowSupport(this.renderer);
+    this.shadowsEnabled = configureShadows(this.renderer, directional, shadowSupported);
+    console.log(`[Atlas Viewer] Shadow Support ${this.shadowsEnabled ? "Enabled" : "Disabled"}`);
 
     this.sceneGroup = new Group();
     this.scene.add(this.sceneGroup);
@@ -85,15 +106,16 @@ export class Viewer {
     this.controls.enable();
 
     this.startRenderLoop();
-    console.log("[Atlas Viewer] Viewer Initialized");
+    console.log("[Atlas Viewer] Renderer Initialized");
   }
 
-  loadScene(spatialScene: SpatialScene): void {
+  loadScene(spatialScene: SpatialScene, textureUrl?: string): void {
     if (this.disposed || !this.scene || !this.sceneGroup) return;
 
     this.clearSceneGroup();
     this.buildSceneGraph(spatialScene, this.sceneGroup);
     this.validateAndLogOrientation(spatialScene);
+    this.applyTexture(textureUrl ?? this.config.textureUrl);
 
     const isUpdate = this.sceneGroup.children.length > 0;
     if (isUpdate) {
@@ -102,14 +124,24 @@ export class Viewer {
     }
   }
 
-  replaceScene(spatialScene: SpatialScene): void {
+  replaceScene(spatialScene: SpatialScene, textureUrl?: string): void {
     if (this.disposed || !this.scene || !this.sceneGroup) return;
 
     this.clearSceneGroup();
     this.buildSceneGraph(spatialScene, this.sceneGroup);
     this.validateAndLogOrientation(spatialScene);
+    this.applyTexture(textureUrl ?? this.config.textureUrl);
     this.frameScene();
     console.log("[Atlas Viewer] Scene Updated");
+  }
+
+  getDiagnostics(): ViewerDiagnostics | null {
+    if (!this.rendererSettings) return null;
+    return {
+      renderer: this.rendererSettings,
+      lighting: this.lightingConfig,
+      shadowsEnabled: this.shadowsEnabled,
+    };
   }
 
   dispose(): void {
@@ -117,6 +149,8 @@ export class Viewer {
 
     this.stopRenderLoop();
     this.clearSceneGroup();
+    this.disposeTexture();
+    disposeSceneBackground(this.scene);
 
     if (this.controls) {
       this.controls.dispose();
@@ -131,6 +165,7 @@ export class Viewer {
     this.scene = null;
     this.camera = null;
     this.sceneGroup = null;
+    this.rendererSettings = null;
     this.disposed = true;
 
     console.log("[Atlas Viewer] Scene Disposed");
@@ -160,6 +195,64 @@ export class Viewer {
 
   resetCamera(): void {
     this.controls?.resetCamera();
+  }
+
+  private applyTexture(url: string | undefined): void {
+    if (!url || !this.sceneGroup) return;
+
+    void loadSceneTexture(url)
+      .then((texture) => {
+        if (this.disposed) {
+          texture.dispose();
+          return;
+        }
+        this.disposeTexture();
+        this.sceneTexture = texture;
+        this.updateMeshMaterials(texture);
+        console.log("[Atlas Viewer] Materials Applied");
+      })
+      .catch(() => {
+        console.log("[Atlas Viewer] Materials Applied (fallback color)");
+      });
+  }
+
+  private updateMeshMaterials(texture: Texture): void {
+    if (!this.sceneGroup) return;
+    this.sceneGroup.traverse((obj) => {
+      if (!(obj instanceof Mesh)) return;
+      const mesh = obj as Mesh;
+      const nodeName = this.findNodeName(mesh);
+      if (nodeName === "image-plane" && !this.config.showImagePlane) return;
+
+      const oldMat = mesh.material;
+      mesh.material = createMeshMaterial(texture);
+      if (Array.isArray(oldMat)) {
+        for (const m of oldMat) m.dispose();
+      } else {
+        oldMat.dispose();
+      }
+
+      if (this.shadowsEnabled && nodeName !== "image-plane") {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      }
+    });
+  }
+
+  private findNodeName(mesh: Mesh): string | undefined {
+    let current: Object3D | null = mesh;
+    while (current) {
+      if (current.name && current.name !== "") return current.name;
+      current = current.parent;
+    }
+    return undefined;
+  }
+
+  private disposeTexture(): void {
+    if (this.sceneTexture) {
+      this.sceneTexture.dispose();
+      this.sceneTexture = null;
+    }
   }
 
   private validateAndLogOrientation(spatialScene: SpatialScene): void {
@@ -239,50 +332,32 @@ export class Viewer {
 
     if (node.name === "image-plane") {
       const geometry = new PlaneGeometry(aspect, 1);
-      const material = new MeshStandardMaterial({
-        color: new Color(0x4a6fa5),
-        roughness: 0.5,
-        metalness: 0.1,
-        side: 2,
-      });
-      mesh = new Mesh(geometry, material);
+      mesh = new Mesh(geometry, createMeshMaterial(null));
       mesh.position.z = 0;
       group.add(mesh);
     } else if (node.name === "depth-field") {
       const geometry = this.createDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
-      const material = new MeshStandardMaterial({
-        color: new Color(0x8b5cf6),
-        roughness: 0.7,
-        metalness: 0.05,
-        flatShading: false,
-        side: 2,
-      });
-      mesh = new Mesh(geometry, material);
+      mesh = new Mesh(geometry, createMeshMaterial(null));
       mesh.position.z = 0;
+      if (this.shadowsEnabled) {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      }
       group.add(mesh);
     } else if (node.name.startsWith("depth-layer-")) {
       const layerName = node.name.replace("depth-layer-", "");
       const geometry = this.createLayerGeometry(spatialScene, layerName);
       if (geometry) {
-        const color = this.getLayerColor(layerName);
-        const material = new MeshStandardMaterial({
-          color,
-          roughness: 0.7,
-          metalness: 0.05,
-          flatShading: false,
-          side: 2,
-        });
-        mesh = new Mesh(geometry, material);
+        mesh = new Mesh(geometry, createMeshMaterial(null));
+        if (this.shadowsEnabled) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
         group.add(mesh);
       }
     } else {
       const geometry = new BoxGeometry(0.3, 0.3, 0.3);
-      const material = new MeshStandardMaterial({
-        color: new Color(0xffffff),
-        roughness: 0.5,
-        metalness: 0.1,
-      });
-      mesh = new Mesh(geometry, material);
+      mesh = new Mesh(geometry, createMeshMaterial(null));
       group.add(mesh);
     }
 
@@ -292,19 +367,6 @@ export class Viewer {
     }
 
     return group;
-  }
-
-  private getLayerColor(layerName: string): Color {
-    switch (layerName) {
-      case "foreground":
-        return new Color(0xa855f7);
-      case "midground":
-        return new Color(0x8b5cf6);
-      case "background":
-        return new Color(0x6366f1);
-      default:
-        return new Color(0x8b5cf6);
-    }
   }
 
   private createLayerGeometry(
@@ -454,3 +516,5 @@ export class Viewer {
 export function createViewer(config: ViewerConfig): Viewer {
   return new Viewer(config);
 }
+
+export type { ViewerDiagnostics, LightingConfig, RendererSettings } from "./rendering.js";

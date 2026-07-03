@@ -5,9 +5,10 @@ import { useSandbox } from "../../stores/sandbox";
 
 interface ViewerHostProps {
   spatialScene: SpatialScene | null;
+  textureUrl?: string | null;
 }
 
-export function ViewerHost({ spatialScene }: ViewerHostProps) {
+export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
   const previousSceneIdRef = useRef<string | null>(null);
@@ -24,14 +25,17 @@ export function ViewerHost({ spatialScene }: ViewerHostProps) {
     const pollInterval = setInterval(() => {
       const state = viewer.getCameraState();
       const mode = viewer.getNavigationMode();
+      const diagnostics = viewer.getDiagnostics();
       dispatch({ type: "SET_CAMERA_STATE", payload: state });
       dispatch({ type: "SET_NAVIGATION_MODE", payload: mode });
+      dispatch({ type: "SET_VIEWER_DIAGNOSTICS", payload: diagnostics });
     }, 100);
 
     return () => {
       clearInterval(pollInterval);
       dispatch({ type: "SET_CAMERA_STATE", payload: null });
       dispatch({ type: "SET_NAVIGATION_MODE", payload: null });
+      dispatch({ type: "SET_VIEWER_DIAGNOSTICS", payload: null });
       viewer.dispose();
       viewerRef.current = null;
       previousSceneIdRef.current = null;
@@ -47,13 +51,13 @@ export function ViewerHost({ spatialScene }: ViewerHostProps) {
     }
 
     if (previousSceneIdRef.current === null) {
-      viewer.loadScene(spatialScene);
+      viewer.loadScene(spatialScene, textureUrl ?? undefined);
     } else if (previousSceneIdRef.current !== spatialScene.id) {
-      viewer.replaceScene(spatialScene);
+      viewer.replaceScene(spatialScene, textureUrl ?? undefined);
     }
 
     previousSceneIdRef.current = spatialScene.id;
-  }, [spatialScene]);
+  }, [spatialScene, textureUrl]);
 
   return (
     <div className="rounded-lg border bg-card p-4">

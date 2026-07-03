@@ -43,7 +43,7 @@ export function SandboxLayout() {
           {REMAINING_PANELS.map((title) => (
             <PipelinePanel key={title} title={title} />
           ))}
-          <ViewerHost spatialScene={state.spatialScene} />
+          <ViewerHost spatialScene={state.spatialScene} textureUrl={state.originalImage} />
           <MeshStatisticsPanel />
           <LayerStatisticsPanel />
           <ViewerStatusPanel />

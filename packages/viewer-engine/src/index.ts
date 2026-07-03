@@ -1,5 +1,18 @@
 export { Viewer, createViewer } from "./viewer.js";
-export type { ViewerConfig, ViewerLifecycleEvent } from "./viewer.js";
+export type {
+  ViewerConfig,
+  ViewerLifecycleEvent,
+  ViewerDiagnostics,
+  LightingConfig,
+  RendererSettings,
+} from "./viewer.js";
+export {
+  DEFAULT_LIGHTING_CONFIG,
+  configureRenderer,
+  setupLighting,
+  configureShadows,
+  createMeshMaterial,
+} from "./rendering.js";
 export { CameraControls, ORBIT_LIMITS } from "./camera-controls.js";
 export type {
   CameraState,

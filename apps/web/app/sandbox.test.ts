@@ -22,6 +22,7 @@ describe("sandbox state store", () => {
     expect(initialState.isProcessing).toBe(false);
     expect(initialState.cameraState).toBeNull();
     expect(initialState.navigationMode).toBeNull();
+    expect(initialState.viewerDiagnostics).toBeNull();
   });
 
   it("SET_ORIGINAL_IMAGE updates originalImage", () => {
@@ -122,6 +123,60 @@ describe("sandbox state store", () => {
     });
     const next = sandboxReducer(withMode, { type: "SET_NAVIGATION_MODE", payload: null });
     expect(next.navigationMode).toBeNull();
+  });
+
+  it("SET_VIEWER_DIAGNOSTICS updates renderer diagnostics", () => {
+    const diagnostics = {
+      renderer: {
+        physicallyCorrectLighting: true,
+        toneMapping: "ACES Filmic",
+        toneMappingExposure: 1.0,
+        outputColorSpace: "sRGB",
+        pixelRatio: 2,
+        powerPreference: "high-performance",
+        antialias: true,
+      },
+      lighting: {
+        ambientColor: 0xf5f5f0,
+        ambientIntensity: 0.45,
+        directionalColor: 0xfff8f0,
+        directionalIntensity: 0.85,
+        directionalPosition: { x: 3, y: 8, z: 5 },
+      },
+      shadowsEnabled: true,
+    };
+    const next = sandboxReducer(initialState, {
+      type: "SET_VIEWER_DIAGNOSTICS",
+      payload: diagnostics,
+    });
+    expect(next.viewerDiagnostics).toEqual(diagnostics);
+  });
+
+  it("SET_VIEWER_DIAGNOSTICS accepts null", () => {
+    const withDiag = sandboxReducer(initialState, {
+      type: "SET_VIEWER_DIAGNOSTICS",
+      payload: {
+        renderer: {
+          physicallyCorrectLighting: true,
+          toneMapping: "ACES Filmic",
+          toneMappingExposure: 1,
+          outputColorSpace: "sRGB",
+          pixelRatio: 1,
+          powerPreference: "high-performance",
+          antialias: true,
+        },
+        lighting: {
+          ambientColor: 0xffffff,
+          ambientIntensity: 0.5,
+          directionalColor: 0xffffff,
+          directionalIntensity: 0.8,
+          directionalPosition: { x: 1, y: 2, z: 3 },
+        },
+        shadowsEnabled: false,
+      },
+    });
+    const next = sandboxReducer(withDiag, { type: "SET_VIEWER_DIAGNOSTICS", payload: null });
+    expect(next.viewerDiagnostics).toBeNull();
   });
 
   it("unknown action returns state unchanged", () => {

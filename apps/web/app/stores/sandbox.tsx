@@ -1,6 +1,6 @@
 import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
 import type { AnyAsset, DepthAsset, SpatialScene } from "@atlas/shared";
-import type { CameraState, NavigationMode } from "@atlas/viewer-engine";
+import type { CameraState, NavigationMode, ViewerDiagnostics } from "@atlas/viewer-engine";
 
 /** A single structured log entry displayed in the Sandbox Logs panel. */
 export interface LogEntry {
@@ -57,6 +57,8 @@ export interface SandboxState {
   cameraState: CameraState | null;
   /** Current navigation interaction mode. */
   navigationMode: NavigationMode | null;
+  /** Active renderer diagnostics from the viewer engine. */
+  viewerDiagnostics: ViewerDiagnostics | null;
 }
 
 export type SandboxAction =
@@ -82,6 +84,7 @@ export type SandboxAction =
     }
   | { type: "SET_CAMERA_STATE"; payload: CameraState | null }
   | { type: "SET_NAVIGATION_MODE"; payload: NavigationMode | null }
+  | { type: "SET_VIEWER_DIAGNOSTICS"; payload: ViewerDiagnostics | null }
   | { type: "RESET" };
 
 export const initialState: SandboxState = {
@@ -102,6 +105,7 @@ export const initialState: SandboxState = {
   pipelineStages: [],
   cameraState: null,
   navigationMode: null,
+  viewerDiagnostics: null,
 };
 
 export function sandboxReducer(state: SandboxState, action: SandboxAction): SandboxState {
@@ -155,6 +159,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, cameraState: action.payload };
     case "SET_NAVIGATION_MODE":
       return { ...state, navigationMode: action.payload };
+    case "SET_VIEWER_DIAGNOSTICS":
+      return { ...state, viewerDiagnostics: action.payload };
     case "RESET":
       return initialState;
     default:

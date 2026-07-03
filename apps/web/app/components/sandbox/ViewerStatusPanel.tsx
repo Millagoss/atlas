@@ -4,9 +4,13 @@ function formatVec(value: number): string {
   return value.toFixed(2);
 }
 
+function formatHex(color: number): string {
+  return `#${color.toString(16).padStart(6, "0")}`;
+}
+
 export function ViewerStatusPanel() {
   const { state } = useSandbox();
-  const { cameraState, navigationMode } = state;
+  const { cameraState, navigationMode, viewerDiagnostics } = state;
 
   return (
     <div className="rounded-lg border bg-card p-4">
@@ -46,6 +50,34 @@ export function ViewerStatusPanel() {
               <span className="text-xs font-medium text-muted-foreground">Mode</span>
               <p className="text-xs capitalize">{navigationMode ?? "idle"}</p>
             </div>
+            {viewerDiagnostics ? (
+              <>
+                <div className="border-t pt-2 mt-1">
+                  <span className="text-xs font-medium text-muted-foreground">Renderer</span>
+                  <p className="font-mono text-xs">
+                    tone: {viewerDiagnostics.renderer.toneMapping} · exposure:{" "}
+                    {viewerDiagnostics.renderer.toneMappingExposure} · color:{" "}
+                    {viewerDiagnostics.renderer.outputColorSpace} · dpr:{" "}
+                    {viewerDiagnostics.renderer.pixelRatio}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-xs font-medium text-muted-foreground">Lighting</span>
+                  <p className="font-mono text-xs">
+                    ambient: {formatHex(viewerDiagnostics.lighting.ambientColor)} @{" "}
+                    {viewerDiagnostics.lighting.ambientIntensity} · dir:{" "}
+                    {formatHex(viewerDiagnostics.lighting.directionalColor)} @{" "}
+                    {viewerDiagnostics.lighting.directionalIntensity}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-xs font-medium text-muted-foreground">Shadows</span>
+                  <p className="text-xs">
+                    {viewerDiagnostics.shadowsEnabled ? "Enabled (soft)" : "Disabled"}
+                  </p>
+                </div>
+              </>
+            ) : null}
           </>
         ) : (
           <p className="text-xs text-muted-foreground text-center">Camera not initialized</p>

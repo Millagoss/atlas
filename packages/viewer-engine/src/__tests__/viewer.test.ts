@@ -167,11 +167,35 @@ vi.mock("three", () => {
       setSize: vi.fn(),
       setClearColor: vi.fn(),
       render: vi.fn(),
+      toneMapping: 4,
+      toneMappingExposure: 1.0,
+      outputColorSpace: "srgb",
+      shadowMap: { enabled: false, type: 0 },
+      getContext: vi.fn(() => ({
+        getExtension: vi.fn(),
+        getParameter: () => 4096,
+        MAX_TEXTURE_SIZE: 3379,
+      })),
     })),
     AmbientLight: vi.fn(),
     DirectionalLight: vi.fn().mockImplementation(() => ({
       position: { set: vi.fn() },
+      castShadow: false,
+      shadow: {
+        mapSize: { width: 0, height: 0 },
+        camera: { near: 0, far: 0, left: 0, right: 0, top: 0, bottom: 0 },
+        bias: 0,
+        normalBias: 0,
+      },
     })),
+    TextureLoader: vi.fn().mockImplementation(() => ({
+      loadAsync: vi.fn().mockResolvedValue({ dispose: vi.fn(), colorSpace: "" }),
+    })),
+    CanvasTexture: vi.fn().mockImplementation(() => ({ dispose: vi.fn(), colorSpace: "" })),
+    Texture: vi.fn(),
+    SRGBColorSpace: "srgb",
+    ACESFilmicToneMapping: 4,
+    PCFSoftShadowMap: 2,
     Mesh: MockMesh,
     PlaneGeometry: vi.fn().mockImplementation(() => ({ dispose: vi.fn() })),
     BufferGeometry: vi.fn().mockImplementation(() => ({
@@ -274,7 +298,8 @@ describe("Viewer", () => {
     const viewer = new Viewer({ canvas });
 
     viewer.initialize();
-    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Viewer Initialized");
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Renderer Initialized");
+    expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Lighting Configured");
 
     const scene = makeScene();
     viewer.loadScene(scene);
@@ -286,6 +311,40 @@ describe("Viewer", () => {
     viewer.dispose();
     expect(logSpy).toHaveBeenCalledWith("[Atlas Viewer] Scene Disposed");
 
+    logSpy.mockRestore();
+  });
+
+  it("getDiagnostics returns renderer settings after init", async () => {
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    expect(viewer.getDiagnostics()).toBeNull();
+
+    viewer.initialize();
+    const diag = viewer.getDiagnostics();
+    expect(diag).not.toBeNull();
+    expect(diag?.renderer.toneMapping).toBe("ACES Filmic");
+    expect(diag?.renderer.outputColorSpace).toBe("sRGB");
+    expect(diag?.lighting.ambientIntensity).toBeGreaterThan(0);
+    expect(typeof diag?.shadowsEnabled).toBe("boolean");
+
+    viewer.dispose();
+  });
+
+  it("logs shadow support status on init", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(noop);
+
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+
+    viewer.initialize();
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\[Atlas Viewer\] Shadow Support (Enabled|Disabled)/),
+    );
+
+    viewer.dispose();
     logSpy.mockRestore();
   });
 
