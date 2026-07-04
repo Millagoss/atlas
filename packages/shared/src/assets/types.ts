@@ -15,7 +15,7 @@
  * `"runtime-scene"`, `"mesh"`, and `"texture"`. Those asset models are
  * intentionally NOT implemented yet.
  */
-export type AssetType = "image" | "processed-image" | "depth" | "spatial-scene";
+export type AssetType = "image" | "processed-image" | "depth" | "semantic" | "spatial-scene";
 
 /**
  * Free-form metadata record. This is the extension point pipeline stages use to
@@ -86,6 +86,67 @@ export interface DepthAsset extends Asset {
   readonly dimensions: Dimensions;
 }
 
+/**
+ * A single connected semantic region detected within a segmentation map.
+ *
+ * A region corresponds to exactly one class label (index into
+ * {@link SemanticAsset.classes}) and carries aggregate statistics derived from
+ * the per-pixel class map. Regions are emitted in ascending `classIndex` order.
+ */
+export interface SemanticRegion {
+  /** Index into {@link SemanticAsset.classes}. */
+  readonly classIndex: number;
+  /** Human-readable class label (mirrors `classes[classIndex]`). */
+  readonly label: string;
+  /** Number of pixels assigned to this region. */
+  readonly pixelCount: number;
+  /** Fraction of the source image covered by this region (0–1). */
+  readonly coverage: number;
+  /** Mean per-pixel confidence for this region (0–1). */
+  readonly confidence: number;
+}
+
+/**
+ * The segmentation payload of a {@link SemanticAsset}.
+ *
+ * `classMap` is the canonical per-pixel labelling: a `Uint8Array` of length
+ * `width * height` where each element is the index into the asset's `classes`
+ * array. `regions` is the derived, aggregate view consumed by the Sandbox and
+ * the debug overlay.
+ */
+export interface SemanticMask {
+  /** Per-pixel class index map (length = width * height). */
+  readonly classMap: Uint8Array;
+  /** Distinct regions detected, one per unique class index present. */
+  readonly regions: readonly SemanticRegion[];
+  /** Number of distinct regions (i.e. `regions.length`). */
+  readonly regionCount: number;
+}
+
+/**
+ * Semantic segmentation produced by a segmentation stage. Classifies each
+ * pixel of the source image into a semantic category. The scene builder does
+ * NOT consume this asset (segmentation is informational only); it is stored as
+ * a first-class asset for the Sandbox and future downstream stages.
+ */
+export interface SemanticAsset extends Asset {
+  readonly type: "semantic";
+  /** Dimensions of the segmentation map (matches the source image). */
+  readonly dimensions: Dimensions;
+  /** Id of the source image this segmentation was derived from. */
+  readonly sourceImageId: string;
+  /** Model / provider identifier that produced the segmentation (e.g. `"mock"`). */
+  readonly model: string;
+  /** Semantic class labels, indexed by the values in {@link SemanticMask.classMap}. */
+  readonly classes: readonly string[];
+  /** Per-pixel class map plus derived region statistics. */
+  readonly masks: SemanticMask;
+  /** Overall confidence of the segmentation (0–1). */
+  readonly confidence: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
 /** A single node in a {@link SpatialScene} scene graph. */
 export interface SpatialSceneNode {
   /** Stable node identifier (UUID). */
@@ -118,7 +179,7 @@ export interface SpatialScene extends Asset {
  * inputs/outputs should prefer this union (or a specific member) so the
  * compiler tracks the full set of supported assets.
  */
-export type AnyAsset = ImageAsset | ProcessedImageAsset | DepthAsset | SpatialScene;
+export type AnyAsset = ImageAsset | ProcessedImageAsset | DepthAsset | SemanticAsset | SpatialScene;
 
 /**
  * Shared input options for asset factories. `id` and `createdAt` default to a
@@ -139,6 +200,22 @@ export interface AssetInitOptions {
 export interface DimensionedAssetInitOptions extends AssetInitOptions {
   /** Pixel dimensions. */
   readonly dimensions: Dimensions;
+}
+
+/** Input options for {@link SemanticAsset}. */
+export interface SemanticAssetInitOptions extends DimensionedAssetInitOptions {
+  /** Id of the source image this segmentation was derived from. */
+  readonly sourceImageId: string;
+  /** Model / provider identifier that produced the segmentation. */
+  readonly model: string;
+  /** Semantic class labels, indexed by the values in `masks.classMap`. */
+  readonly classes: readonly string[];
+  /** Per-pixel class map plus derived region statistics. */
+  readonly masks: SemanticMask;
+  /** Overall confidence of the segmentation (0–1). */
+  readonly confidence: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
 }
 
 /** Input options for spatial-scene assets that carry a scene graph. */

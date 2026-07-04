@@ -5,7 +5,12 @@ import { ingestImage, type IngestionLogLevel } from "../ingestion/ingest";
 import { useAtlasServices } from "./atlas";
 import { useSandbox, type PipelineStageInfo } from "./sandbox";
 
-const INGESTION_STAGES = ["ingest-image", "generate-depth", "build-spatial-scene"] as const;
+const INGESTION_STAGES = [
+  "ingest-image",
+  "generate-depth",
+  "generate-semantics",
+  "build-spatial-scene",
+] as const;
 
 function initialStages(): PipelineStageInfo[] {
   return INGESTION_STAGES.map((name) => ({ name, status: "pending", durationMs: null }));
@@ -115,7 +120,7 @@ export function useIngestion() {
       const result = await ingestImage(file, { registry, pipeline, extractor, logger });
 
       if (result.ok) {
-        const { asset, previewUrl, depth, scene } = result.data;
+        const { asset, previewUrl, depth, semantic, scene } = result.data;
         dispatch({ type: "SET_ORIGINAL_IMAGE", payload: previewUrl });
         dispatch({ type: "SET_CURRENT_ASSET", payload: asset });
         dispatch({ type: "SET_ASSET_ID", payload: asset.id });
@@ -125,6 +130,7 @@ export function useIngestion() {
             ? depth.metadata["depthPreviewUrl"]
             : null;
         dispatch({ type: "SET_DEPTH_MAP", payload: preview });
+        dispatch({ type: "SET_SEMANTIC_ASSET", payload: semantic });
         dispatch({ type: "SET_SPATIAL_SCENE", payload: scene });
         dispatch({ type: "SET_REGISTRY_COUNT", payload: registry.size() });
       } else {

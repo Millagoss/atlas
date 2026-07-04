@@ -3,12 +3,13 @@ import {
   createImageAsset,
   createProcessedImageAsset,
   createDepthAsset,
+  createSemanticAsset,
   createSpatialScene,
   validateAsset,
   serializeAsset,
   deserializeAsset,
 } from "../index.js";
-import type { Asset, AtlasError, AtlasResult, SpatialSceneNode } from "../index.js";
+import type { Asset, AtlasError, AtlasResult, SemanticAsset, SpatialSceneNode } from "../index.js";
 
 const PNG = "image/png";
 const DIMENSIONS = { width: 640, height: 480 } as const;
@@ -23,6 +24,45 @@ const SIMPLE_SCENE_ROOT: SpatialSceneNode = {
     { id: "depth-field", name: "depth-field", children: [] },
   ],
 };
+
+const SEMANTIC_CLASSES = ["building", "sky", "ground", "vegetation"] as const;
+
+function makeSemanticClassMap(width = DIMENSIONS.width, height = DIMENSIONS.height): Uint8Array {
+  const map = new Uint8Array(width * height);
+  for (let i = 0; i < map.length; i++) {
+    map[i] = i % SEMANTIC_CLASSES.length;
+  }
+  return map;
+}
+
+function makeSemanticAsset(
+  overrides: Partial<{
+    id: string;
+    createdAt: string;
+    sourceImageId: string;
+  }> = {},
+): SemanticAsset {
+  const classMap = makeSemanticClassMap();
+  return createSemanticAsset({
+    mimeType: "application/octet-stream",
+    dimensions: DIMENSIONS,
+    id: overrides.id ?? FIXED_ID,
+    createdAt: overrides.createdAt ?? FIXED_TIMESTAMP,
+    sourceImageId: overrides.sourceImageId ?? FIXED_ID,
+    model: "mock",
+    classes: [...SEMANTIC_CLASSES],
+    masks: {
+      classMap,
+      regions: [
+        { classIndex: 0, label: "building", pixelCount: 1, coverage: 0.25, confidence: 0.9 },
+      ],
+      regionCount: 1,
+    },
+    confidence: 0.9,
+    processingTime: 12,
+    metadata: { provider: "mock" },
+  });
+}
 
 function expectError(result: AtlasResult<unknown>): AtlasError {
   expect(result.ok).toBe(false);
@@ -131,6 +171,29 @@ describe("Asset System", () => {
       expect(scene.metadata["sourceImageId"] as string).toBe(image.id);
       expect(scene.metadata["sourceDepthId"] as string).toBe(depth.id);
     });
+
+    it("createSemanticAsset produces a SemanticAsset with semantic fields", () => {
+      const asset = makeSemanticAsset();
+
+      expect(asset.type).toBe("semantic");
+      expect(asset.sourceImageId).toBe(FIXED_ID);
+      expect(asset.model).toBe("mock");
+      expect(asset.classes).toEqual([...SEMANTIC_CLASSES]);
+      expect(asset.confidence).toBe(0.9);
+      expect(asset.processingTime).toBe(12);
+      expect(asset.masks.classMap).toBeInstanceOf(Uint8Array);
+      expect(asset.masks.classMap.length).toBe(DIMENSIONS.width * DIMENSIONS.height);
+      expect(asset.masks.regionCount).toBe(1);
+      expect(asset.metadata["provider"]).toBe("mock");
+    });
+
+    it("createSemanticAsset extends the transformation chain with semantics", () => {
+      const image = createImageAsset({ mimeType: PNG, dimensions: DIMENSIONS, id: FIXED_ID });
+      const semantic = makeSemanticAsset({ sourceImageId: image.id });
+
+      expect(semantic.sourceImageId).toBe(image.id);
+      expect(semantic.masks.classMap.length).toBe(DIMENSIONS.width * DIMENSIONS.height);
+    });
   });
 
   describe("immutability", () => {
@@ -205,6 +268,26 @@ describe("Asset System", () => {
         scene.root.name = "tampered";
       }).toThrow(TypeError);
     });
+
+    it("deeply freezes a SemanticAsset and its masks", () => {
+      const asset = makeSemanticAsset();
+
+      expect(Object.isFrozen(asset)).toBe(true);
+      expect(Object.isFrozen(asset.metadata)).toBe(true);
+      expect(Object.isFrozen(asset.dimensions)).toBe(true);
+      expect(Object.isFrozen(asset.masks)).toBe(true);
+      expect(Object.isFrozen(asset.masks.regions)).toBe(true);
+    });
+
+    it("rejects mutation of semantic regions in strict mode", () => {
+      "use strict";
+      const asset = makeSemanticAsset();
+
+      expect(() => {
+        // @ts-expect-error -- verifying runtime immutability
+        asset.masks.regions[0].label = "tampered";
+      }).toThrow(TypeError);
+    });
   });
 
   describe("validation", () => {
@@ -223,6 +306,7 @@ describe("Asset System", () => {
         mimeType: "application/octet-stream",
         dimensions: DIMENSIONS,
       });
+      const semantic = makeSemanticAsset();
       const scene = createSpatialScene({
         mimeType: "application/json",
         dimensions: DIMENSIONS,
@@ -232,6 +316,7 @@ describe("Asset System", () => {
       expect(validateAsset(image).ok).toBe(true);
       expect(validateAsset(processed).ok).toBe(true);
       expect(validateAsset(depth).ok).toBe(true);
+      expect(validateAsset(semantic).ok).toBe(true);
       expect(validateAsset(scene).ok).toBe(true);
     });
 
@@ -380,6 +465,59 @@ describe("Asset System", () => {
       expect(result.ok).toBe(true);
       expect(result.ok && result.data.type).toBe("spatial-scene");
     });
+
+    it("validates a well-formed SemanticAsset", () => {
+      const semantic = makeSemanticAsset();
+      const result = validateAsset(semantic);
+
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.data.type).toBe("semantic");
+    });
+
+    it("rejects a semantic asset with an empty sourceImageId", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({ ...asset, sourceImageId: "" });
+
+      expect(expectError(result).message).toMatch(/sourceImageId/);
+    });
+
+    it("rejects a semantic asset with an empty model", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({ ...asset, model: "" });
+
+      expect(expectError(result).message).toMatch(/model/);
+    });
+
+    it("rejects a semantic asset with empty classes", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({ ...asset, classes: [] });
+
+      expect(expectError(result).message).toMatch(/classes/);
+    });
+
+    it("rejects a semantic asset with a class map of the wrong length", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({
+        ...asset,
+        masks: { ...asset.masks, classMap: new Uint8Array(3) },
+      });
+
+      expect(expectError(result).message).toMatch(/masks/);
+    });
+
+    it("rejects a semantic asset with out-of-range confidence", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({ ...asset, confidence: 1.5 });
+
+      expect(expectError(result).message).toMatch(/confidence/);
+    });
+
+    it("rejects a semantic asset with a negative processingTime", () => {
+      const asset = makeSemanticAsset();
+      const result = validateAsset({ ...asset, processingTime: -1 });
+
+      expect(expectError(result).message).toMatch(/processingTime/);
+    });
   });
 
   describe("serialization", () => {
@@ -464,6 +602,34 @@ describe("Asset System", () => {
       expect(restoredResult.ok).toBe(true);
       const restored = restoredResult.ok ? restoredResult.data : (undefined as unknown as Asset);
       expect(Object.isFrozen(restored)).toBe(true);
+    });
+
+    it("serializeAsset outputs a JSON string for a SemanticAsset", () => {
+      const semantic = makeSemanticAsset();
+
+      const json = serializeAsset(semantic);
+      expect(typeof json).toBe("string");
+      const parsed = JSON.parse(json) as {
+        type: string;
+        sourceImageId: string;
+        model: string;
+        confidence: number;
+      };
+      expect(parsed.type).toBe("semantic");
+      expect(parsed.sourceImageId).toBe(FIXED_ID);
+      expect(parsed.model).toBe("mock");
+      expect(parsed.confidence).toBe(0.9);
+    });
+
+    it("deserializeAsset rejects a SemanticAsset whose classMap did not survive JSON", () => {
+      // Typed arrays (Uint8Array) are not preserved by JSON.stringify/parse —
+      // they become plain objects — so a round-tripped semantic payload fails
+      // validation at the masks.classMap check, mirroring the depth-buffer
+      // behavior. Callers must use a typed-array-aware transport for buffers.
+      const semantic = makeSemanticAsset();
+      const result = deserializeAsset(serializeAsset(semantic));
+
+      expect(result.ok).toBe(false);
     });
   });
 });

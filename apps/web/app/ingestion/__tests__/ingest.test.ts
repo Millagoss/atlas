@@ -2,10 +2,12 @@ import { describe, it, expect } from "vitest";
 import {
   AssetRegistry,
   createDepthAsset,
+  createSemanticAsset,
   createSpatialScene,
   generateId,
   type ImageAsset,
   type DepthAsset,
+  type SemanticAsset,
 } from "@atlas/shared";
 import { createIngestionPipeline, ingestImage } from "../index";
 import type {
@@ -14,7 +16,7 @@ import type {
   IngestionLogger,
   IngestionLogLevel,
 } from "../index";
-import type { DepthProvider } from "@atlas/ai-engine";
+import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
 import type { SpatialSceneBuilder } from "@atlas/scene-engine";
 
 interface CapturedLog {
@@ -64,6 +66,42 @@ function fakeDepthProvider(): DepthProvider {
   };
 }
 
+function fakeSegmentationProvider(): SegmentationProvider {
+  const classes = ["building", "sky", "ground", "vegetation"];
+  return {
+    name: "fake",
+    segment: (image: ImageAsset) => {
+      const { width, height } = image.dimensions;
+      const classMap = new Uint8Array(width * height);
+      classMap.fill(1);
+      const semantic: SemanticAsset = createSemanticAsset({
+        mimeType: "application/octet-stream",
+        dimensions: { width, height },
+        sourceImageId: image.id,
+        model: "fake",
+        classes,
+        masks: {
+          classMap,
+          regions: [
+            {
+              classIndex: 1,
+              label: "sky",
+              pixelCount: width * height,
+              coverage: 1,
+              confidence: 0.9,
+            },
+          ],
+          regionCount: 1,
+        },
+        confidence: 0.9,
+        processingTime: 7,
+        metadata: { provider: "fake" },
+      });
+      return Promise.resolve(semantic);
+    },
+  };
+}
+
 function fakeSceneBuilder(): SpatialSceneBuilder {
   return {
     build: (image: ImageAsset, depth: DepthAsset) =>
@@ -85,6 +123,7 @@ function fakeSceneBuilder(): SpatialSceneBuilder {
 function fakePipeline() {
   return createIngestionPipeline({
     depthProvider: fakeDepthProvider(),
+    segmentationProvider: fakeSegmentationProvider(),
     sceneBuilder: fakeSceneBuilder(),
   });
 }
@@ -117,13 +156,34 @@ describe("ingestImage", () => {
       expect(asset.metadata["fileSize"]).toBe(1024);
       expect(asset.metadata["previewUrl"]).toBe("blob:preview");
       expect(result.data.depth.type).toBe("depth");
+      expect(result.data.semantic.type).toBe("semantic");
       expect(result.data.scene.type).toBe("spatial-scene");
     }
-    expect(registry.size()).toBe(1);
+    expect(registry.size()).toBe(2);
     expect(registry.getByType("image")).toHaveLength(1);
+    expect(registry.getByType("semantic")).toHaveLength(1);
   });
 
-  it("emits the full lifecycle log sequence", async () => {
+  it("registers the SemanticAsset in the Asset Registry", async () => {
+    const registry = new AssetRegistry();
+    const pipeline = fakePipeline();
+    const extractor = fakeExtractor({ dimensions: { width: 4, height: 4 }, previewUrl: "blob" });
+    const logger = capturingLogger().logger;
+
+    const result = await ingestImage(makeFile("a.png", "image/png"), {
+      registry,
+      pipeline,
+      extractor,
+      logger,
+    });
+
+    expect(result.ok).toBe(true);
+    const semantics = registry.getByType("semantic");
+    expect(semantics).toHaveLength(1);
+    expect(semantics[0]?.type).toBe("semantic");
+  });
+
+  it("emits the full lifecycle log sequence including semantic generation", async () => {
     const registry = new AssetRegistry();
     const pipeline = fakePipeline();
     const extractor = fakeExtractor({ dimensions: { width: 1, height: 1 }, previewUrl: "blob" });
@@ -136,6 +196,10 @@ describe("ingestImage", () => {
     expect(messages.some((m) => m.startsWith("ImageAsset Created:"))).toBe(true);
     expect(messages).toContain("Asset Registered");
     expect(messages).toContain("Pipeline Started");
+    expect(messages).toContain("Semantic Generation Started");
+    expect(messages.some((m) => m.startsWith("Semantic Generation Completed:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Detected Classes:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Semantic Processing Duration:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Pipeline Completed"))).toBe(true);
     expect(messages.some((m) => m.startsWith("SpatialScene Created:"))).toBe(true);
   });
@@ -219,6 +283,7 @@ describe("ingestImage", () => {
     // Use pre-configured pipeline; add a probe stage AFTER the scene builder
     const pipeline = createIngestionPipeline({
       depthProvider: fakeDepthProvider(),
+      segmentationProvider: fakeSegmentationProvider(),
       sceneBuilder: fakeSceneBuilder(),
     });
     let seenAsset: unknown = undefined;

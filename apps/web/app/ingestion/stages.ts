@@ -8,13 +8,14 @@
 // testable: the stages only read/write assets through the pipeline context.
 
 import { Pipeline, type PipelineStage } from "@atlas/pipeline";
-import type { DepthProvider } from "@atlas/ai-engine";
+import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
 import type { SpatialSceneBuilder } from "@atlas/scene-engine";
 import type { DepthAsset, ImageAsset } from "@atlas/shared";
 
 import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
+  SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
 
@@ -48,6 +49,29 @@ export function createGenerateDepthStage(provider: DepthProvider): PipelineStage
 }
 
 /**
+ * Create the semantic-generation stage. Reads the {@link ImageAsset} from the
+ * context, calls the {@link SegmentationProvider}, and stores the resulting
+ * {@link SemanticAsset} under {@link SEMANTIC_ASSET_CONTEXT_KEY}.
+ *
+ * This stage is intentionally decoupled from {@link createBuildSpatialSceneStage}:
+ * per the P3.1 constraints, scene generation is NOT modified to consume
+ * semantics. The asset is produced and stored as a first-class output only.
+ */
+export function createGenerateSemanticsStage(provider: SegmentationProvider): PipelineStage {
+  return {
+    name: "generate-semantics",
+    execute: async (ctx) => {
+      const image = ctx.get<ImageAsset>(IMAGE_ASSET_CONTEXT_KEY);
+      if (image) {
+        const semantic = await provider.segment(image);
+        ctx.set(SEMANTIC_ASSET_CONTEXT_KEY, semantic);
+      }
+      return ctx;
+    },
+  };
+}
+
+/**
  * Create the spatial-scene builder stage. Reads the {@link ImageAsset} and
  * {@link DepthAsset} from the context, calls the {@link SpatialSceneBuilder},
  * and stores the resulting {@link SpatialScene} under
@@ -73,18 +97,22 @@ export function createBuildSpatialSceneStage(builder: SpatialSceneBuilder): Pipe
  */
 export interface IngestionPipelineDeps {
   readonly depthProvider: DepthProvider;
+  readonly segmentationProvider: SegmentationProvider;
   readonly sceneBuilder: SpatialSceneBuilder;
 }
 
 /**
- * Build the ingestion pipeline with real depth + scene stages, registered in
- * the canonical Atlas transformation order.
+ * Build the ingestion pipeline with real depth + semantics + scene stages,
+ * registered in the canonical Atlas transformation order:
+ *
+ *   ingest-image → generate-depth → generate-semantics → build-spatial-scene
  */
 export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
   return new Pipeline({
     stages: [
       ingestImageStage,
       createGenerateDepthStage(deps.depthProvider),
+      createGenerateSemanticsStage(deps.segmentationProvider),
       createBuildSpatialSceneStage(deps.sceneBuilder),
     ],
   });

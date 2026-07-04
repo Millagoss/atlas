@@ -1,9 +1,34 @@
 import { describe, it, expect } from "vitest";
 import { sandboxReducer, initialState, type SandboxState, type LogEntry } from "./stores/sandbox";
+import { createSemanticAsset, type SemanticAsset } from "@atlas/shared";
 import type { PerformanceDiagnostics } from "@atlas/viewer-engine";
 
 function log(message: string, level: LogEntry["level"] = "info"): LogEntry {
   return { timestamp: "2025-06-29T12:00:00.000Z", level, message };
+}
+
+function makeSemanticAsset(): SemanticAsset {
+  const width = 4;
+  const height = 4;
+  const classMap = new Uint8Array(width * height);
+  classMap.fill(1);
+  return createSemanticAsset({
+    mimeType: "application/octet-stream",
+    dimensions: { width, height },
+    sourceImageId: "img-1",
+    model: "mock",
+    classes: ["building", "sky", "ground", "vegetation"],
+    masks: {
+      classMap,
+      regions: [
+        { classIndex: 1, label: "sky", pixelCount: width * height, coverage: 1, confidence: 0.9 },
+      ],
+      regionCount: 1,
+    },
+    confidence: 0.9,
+    processingTime: 12,
+    metadata: { provider: "mock" },
+  });
 }
 
 const mockPerformance: PerformanceDiagnostics = {
@@ -27,6 +52,8 @@ describe("sandbox state store", () => {
     expect(initialState.originalImage).toBeNull();
     expect(initialState.processedImage).toBeNull();
     expect(initialState.depthMap).toBeNull();
+    expect(initialState.depthAsset).toBeNull();
+    expect(initialState.semanticAsset).toBeNull();
     expect(initialState.spatialScene).toBeNull();
     expect(initialState.runtimeScene).toBeNull();
     expect(initialState.logs).toEqual([]);
@@ -48,6 +75,24 @@ describe("sandbox state store", () => {
       payload: "blob:test.png",
     });
     expect(next.originalImage).toBe("blob:test.png");
+  });
+
+  it("SET_SEMANTIC_ASSET updates semanticAsset", () => {
+    const semantic = makeSemanticAsset();
+    const next = sandboxReducer(initialState, {
+      type: "SET_SEMANTIC_ASSET",
+      payload: semantic,
+    });
+    expect(next.semanticAsset).toBe(semantic);
+  });
+
+  it("SET_SEMANTIC_ASSET accepts null", () => {
+    const withAsset = sandboxReducer(initialState, {
+      type: "SET_SEMANTIC_ASSET",
+      payload: makeSemanticAsset(),
+    });
+    const next = sandboxReducer(withAsset, { type: "SET_SEMANTIC_ASSET", payload: null });
+    expect(next.semanticAsset).toBeNull();
   });
 
   it("APPEND_LOG adds structured entries in order", () => {

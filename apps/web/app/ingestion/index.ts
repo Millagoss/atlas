@@ -6,6 +6,7 @@ export {
   MAX_IMAGE_FILE_SIZE,
   IMAGE_ASSET_CONTEXT_KEY,
   DEPTH_ASSET_CONTEXT_KEY,
+  SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
 export type { SupportedImageType } from "./constants.js";
@@ -19,6 +20,7 @@ export type { ExtractedImageMeta, ImageMetadataExtractor } from "./extract.js";
 export {
   createIngestionPipeline,
   createGenerateDepthStage,
+  createGenerateSemanticsStage,
   createBuildSpatialSceneStage,
   ingestImageStage,
 } from "./stages.js";

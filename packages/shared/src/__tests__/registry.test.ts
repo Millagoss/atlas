@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { AssetRegistry, createImageAsset, createDepthAsset, type AnyAsset } from "../index.js";
+import {
+  AssetRegistry,
+  createImageAsset,
+  createDepthAsset,
+  createSemanticAsset,
+  type AnyAsset,
+} from "../index.js";
 
 const PNG = "image/png";
 const DIMS = { width: 100, height: 100 } as const;
@@ -10,6 +16,34 @@ function makeImage(idSuffix = ""): AnyAsset {
     dimensions: DIMS,
     id: idSuffix ? `id-${idSuffix}` : undefined,
     metadata: { filename: `photo-${idSuffix}.png` },
+  });
+}
+
+function makeSemantic(): AnyAsset {
+  const classMap = new Uint8Array(DIMS.width * DIMS.height);
+  classMap.fill(1);
+  return createSemanticAsset({
+    mimeType: "application/octet-stream",
+    dimensions: DIMS,
+    sourceImageId: "img-1",
+    model: "mock",
+    classes: ["building", "sky", "ground", "vegetation"],
+    masks: {
+      classMap,
+      regions: [
+        {
+          classIndex: 1,
+          label: "sky",
+          pixelCount: DIMS.width * DIMS.height,
+          coverage: 1,
+          confidence: 0.9,
+        },
+      ],
+      regionCount: 1,
+    },
+    confidence: 0.9,
+    processingTime: 10,
+    metadata: { provider: "mock" },
   });
 }
 
@@ -113,6 +147,16 @@ describe("AssetRegistry", () => {
     expect(registry.getByType("image")).toHaveLength(2);
     expect(registry.getByType("depth")).toHaveLength(1);
     expect(registry.getByType("processed-image")).toHaveLength(0);
+  });
+
+  it("registers and queries SemanticAsset exactly like other asset types", () => {
+    const registry = new AssetRegistry();
+    const semantic = registry.register(makeSemantic());
+
+    expect(registry.has(semantic.id)).toBe(true);
+    expect(registry.get(semantic.id)).toBe(semantic);
+    expect(registry.getByType("semantic")).toEqual([semantic]);
+    expect(registry.getByType("semantic")[0]?.type).toBe("semantic");
   });
 
   it("returns a fresh snapshot array on each call", () => {

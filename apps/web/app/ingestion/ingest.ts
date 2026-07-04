@@ -15,6 +15,7 @@ import {
   type AtlasResult,
   type DepthAsset,
   type ImageAsset,
+  type SemanticAsset,
   type SpatialScene,
 } from "@atlas/shared";
 import { createPipelineContext, type Pipeline } from "@atlas/pipeline";
@@ -23,6 +24,7 @@ import type { AssetRegistry } from "@atlas/shared";
 import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
+  SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
 import type { ImageMetadataExtractor } from "./extract.js";
@@ -50,6 +52,7 @@ export interface IngestionSuccess {
   readonly asset: ImageAsset;
   readonly previewUrl: string;
   readonly depth: DepthAsset;
+  readonly semantic: SemanticAsset;
   readonly scene: SpatialScene;
 }
 
@@ -106,6 +109,7 @@ export async function ingestImage(file: File, deps: IngestionDeps): Promise<Inge
   context.set(IMAGE_ASSET_CONTEXT_KEY, asset);
 
   logger.log("info", "Pipeline Started");
+  logger.log("info", "Semantic Generation Started");
   const result = await pipeline.execute(context);
 
   if (!result.success) {
@@ -115,15 +119,23 @@ export async function ingestImage(file: File, deps: IngestionDeps): Promise<Inge
   }
 
   const depth = context.get<DepthAsset>(DEPTH_ASSET_CONTEXT_KEY);
+  const semantic = context.get<SemanticAsset>(SEMANTIC_ASSET_CONTEXT_KEY);
   const scene = context.get<SpatialScene>(SPATIAL_SCENE_CONTEXT_KEY);
 
-  if (!depth || !scene) {
-    const message = "Pipeline completed but did not produce a depth or scene asset";
+  if (!depth || !semantic || !scene) {
+    const message = "Pipeline completed but did not produce a depth, semantic, or scene asset";
     logger.log("error", `Pipeline Incomplete: ${message}`);
     return { ok: false, error: { code: "PIPELINE_INCOMPLETE", message } };
   }
 
+  // Register the SemanticAsset as a first-class asset, exactly as the
+  // ImageAsset is registered, so the Asset Registry stores semantic results.
+  registry.register(semantic);
+  logger.log("info", `Semantic Generation Completed: ${semantic.id}`);
+  logger.log("info", `Detected Classes: ${semantic.classes.join(", ")}`);
+  logger.log("info", `Semantic Processing Duration: ${String(semantic.processingTime)}ms`);
+
   logger.log("info", `Pipeline Completed (${String(result.completedStages.length)} stages)`);
   logger.log("info", `SpatialScene Created: ${scene.id}`);
-  return { ok: true, data: { asset, previewUrl, depth, scene } };
+  return { ok: true, data: { asset, previewUrl, depth, semantic, scene } };
 }

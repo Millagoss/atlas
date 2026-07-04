@@ -15,6 +15,9 @@ import type {
   DimensionedAssetInitOptions,
   ImageAsset,
   ProcessedImageAsset,
+  SemanticAsset,
+  SemanticAssetInitOptions,
+  SemanticMask,
   SpatialScene,
   SpatialSceneInitOptions,
   SpatialSceneNode,
@@ -37,6 +40,7 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
     metadata?: AssetMetadata;
     dimensions?: Dimensions;
     root?: SpatialSceneNode;
+    masks?: SemanticMask;
   };
   const meta = obj.metadata;
   if (meta && typeof meta === "object") {
@@ -50,7 +54,20 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
   if (root && typeof root === "object") {
     freezeSceneNode(root);
   }
+  const masks = obj.masks;
+  if (masks && typeof masks === "object") {
+    freezeSemanticMask(masks);
+  }
   return Object.freeze(asset);
+}
+
+/** Deep-freeze a semantic mask and all its regions, enforcing immutability. */
+function freezeSemanticMask(masks: SemanticMask): void {
+  for (const region of masks.regions) {
+    Object.freeze(region);
+  }
+  Object.freeze(masks.regions);
+  Object.freeze(masks);
 }
 
 /** Normalize caller-supplied metadata into a non-null frozen record. */
@@ -124,6 +141,29 @@ export function createDepthAsset(options: DimensionedAssetInitOptions): DepthAss
     ...base,
     type: "depth",
     dimensions: options.dimensions,
+  });
+}
+
+/**
+ * Create an immutable {@link SemanticAsset}.
+ *
+ * A semantic asset describes a per-pixel class labelling of the source image.
+ * The factory owns the structural fields (`sourceImageId`, `model`, `classes`,
+ * `masks`, `confidence`, `processingTime`); lineage and provider-specific
+ * diagnostics can be attached via `metadata`.
+ */
+export function createSemanticAsset(options: SemanticAssetInitOptions): SemanticAsset {
+  const base = buildBaseFields(options);
+  return freezeAsset<SemanticAsset>({
+    ...base,
+    type: "semantic",
+    dimensions: options.dimensions,
+    sourceImageId: options.sourceImageId,
+    model: options.model,
+    classes: Object.freeze([...options.classes]),
+    masks: options.masks,
+    confidence: options.confidence,
+    processingTime: options.processingTime,
   });
 }
 

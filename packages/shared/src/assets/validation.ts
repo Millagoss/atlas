@@ -13,6 +13,9 @@ import type {
   ImageAsset,
   ProcessedImageAsset,
   DepthAsset,
+  SemanticAsset,
+  SemanticMask,
+  SemanticRegion,
   SpatialScene,
   SpatialSceneNode,
 } from "./types.js";
@@ -21,6 +24,7 @@ const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
   "image",
   "processed-image",
   "depth",
+  "semantic",
   "spatial-scene",
 ]);
 
@@ -97,6 +101,50 @@ function isSceneNode(value: unknown): value is SpatialSceneNode {
   return children.every((child) => isSceneNode(child));
 }
 
+/** Verify a semantic region record has the required, well-typed fields. */
+function isSemanticRegion(value: unknown): value is SemanticRegion {
+  if (!isRecord(value)) return false;
+  const classIndex = value["classIndex"];
+  const label = value["label"];
+  const pixelCount = value["pixelCount"];
+  const coverage = value["coverage"];
+  const confidence = value["confidence"];
+  return (
+    typeof classIndex === "number" &&
+    Number.isInteger(classIndex) &&
+    classIndex >= 0 &&
+    typeof label === "string" &&
+    typeof pixelCount === "number" &&
+    Number.isInteger(pixelCount) &&
+    pixelCount >= 0 &&
+    typeof coverage === "number" &&
+    Number.isFinite(coverage) &&
+    coverage >= 0 &&
+    coverage <= 1 &&
+    typeof confidence === "number" &&
+    Number.isFinite(confidence) &&
+    confidence >= 0 &&
+    confidence <= 1
+  );
+}
+
+/** Verify a semantic mask has a Uint8Array class map and valid regions. */
+function isSemanticMask(value: unknown, expectedLength: number): value is SemanticMask {
+  if (!isRecord(value)) return false;
+  const classMap = value["classMap"];
+  if (!(classMap instanceof Uint8Array)) return false;
+  if (classMap.length !== expectedLength) return false;
+  const regions = value["regions"];
+  if (!Array.isArray(regions)) return false;
+  if (!regions.every((region) => isSemanticRegion(region))) return false;
+  const regionCount = value["regionCount"];
+  return (
+    typeof regionCount === "number" &&
+    Number.isInteger(regionCount) &&
+    regionCount === regions.length
+  );
+}
+
 function validateSpatialScene(asset: RecordLike): string | null {
   const baseError = validateBase(asset);
   if (baseError !== null) return baseError;
@@ -105,6 +153,52 @@ function validateSpatialScene(asset: RecordLike): string | null {
   }
   if (!isSceneNode(asset["root"])) {
     return "asset.root must be a SpatialSceneNode { id: non-empty string, name: string, children: SpatialSceneNode[] }";
+  }
+  return null;
+}
+
+function validateSemantic(asset: RecordLike): string | null {
+  const baseError = validateBase(asset);
+  if (baseError !== null) return baseError;
+  if (!isDimensions(asset["dimensions"])) {
+    return "asset.dimensions must be { width: integer>0, height: integer>0 }";
+  }
+  const sourceImageId = asset["sourceImageId"];
+  if (typeof sourceImageId !== "string" || sourceImageId.length === 0) {
+    return "asset.sourceImageId must be a non-empty string";
+  }
+  const model = asset["model"];
+  if (typeof model !== "string" || model.length === 0) {
+    return "asset.model must be a non-empty string";
+  }
+  const classes = asset["classes"];
+  if (!Array.isArray(classes) || classes.length === 0) {
+    return "asset.classes must be a non-empty string array";
+  }
+  if (!classes.every((c) => typeof c === "string" && c.length > 0)) {
+    return "asset.classes must contain non-empty strings";
+  }
+  const dims = asset["dimensions"];
+  const expectedLength = dims.width * dims.height;
+  if (!isSemanticMask(asset["masks"], expectedLength)) {
+    return "asset.masks must be { classMap: Uint8Array(width*height), regions: SemanticRegion[], regionCount: integer }";
+  }
+  const confidence = asset["confidence"];
+  if (
+    typeof confidence !== "number" ||
+    !Number.isFinite(confidence) ||
+    confidence < 0 ||
+    confidence > 1
+  ) {
+    return "asset.confidence must be a number in [0, 1]";
+  }
+  const processingTime = asset["processingTime"];
+  if (
+    typeof processingTime !== "number" ||
+    !Number.isFinite(processingTime) ||
+    processingTime < 0
+  ) {
+    return "asset.processingTime must be a non-negative number";
   }
   return null;
 }
@@ -152,6 +246,12 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
       ? { ok: true, data: freezeAssumed(input) as unknown as DepthAsset }
       : fail(error);
   }
+  if (type === "semantic") {
+    const error = validateSemantic(input);
+    return error === null
+      ? { ok: true, data: freezeAssumed(input) as unknown as SemanticAsset }
+      : fail(error);
+  }
   if (type === "spatial-scene") {
     const error = validateSpatialScene(input);
     return error === null
@@ -185,6 +285,16 @@ function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
   }
   if (isRecord(value["root"])) {
     freezeSceneNode(value["root"]);
+  }
+  const masks = value["masks"];
+  if (isRecord(masks)) {
+    const regions = masks["regions"];
+    if (Array.isArray(regions)) {
+      for (const region of regions) {
+        if (isRecord(region)) Object.freeze(region);
+      }
+    }
+    Object.freeze(masks);
   }
   return Object.freeze(value);
 }

@@ -1,5 +1,5 @@
 import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
-import type { AnyAsset, DepthAsset, SpatialScene } from "@atlas/shared";
+import type { AnyAsset, DepthAsset, SemanticAsset, SpatialScene } from "@atlas/shared";
 import type { CameraState, NavigationMode, ViewerDiagnostics } from "@atlas/viewer-engine";
 
 /** A single structured log entry displayed in the Sandbox Logs panel. */
@@ -32,6 +32,8 @@ export interface SandboxState {
   depthMap: string | null;
   /** The DepthAsset produced by the generate-depth pipeline stage. */
   depthAsset: DepthAsset | null;
+  /** The SemanticAsset produced by the generate-semantics pipeline stage. */
+  semanticAsset: SemanticAsset | null;
   /** The SpatialScene produced by the build-spatial-scene pipeline stage. */
   spatialScene: SpatialScene | null;
   runtimeScene: unknown;
@@ -66,6 +68,7 @@ export type SandboxAction =
   | { type: "SET_PROCESSED_IMAGE"; payload: string | null }
   | { type: "SET_DEPTH_MAP"; payload: string | null }
   | { type: "SET_DEPTH_ASSET"; payload: DepthAsset | null }
+  | { type: "SET_SEMANTIC_ASSET"; payload: SemanticAsset | null }
   | { type: "SET_SPATIAL_SCENE"; payload: SpatialScene | null }
   | { type: "SET_RUNTIME_SCENE"; payload: unknown }
   | { type: "APPEND_LOG"; payload: LogEntry }
@@ -92,6 +95,7 @@ export const initialState: SandboxState = {
   processedImage: null,
   depthMap: null,
   depthAsset: null,
+  semanticAsset: null,
   spatialScene: null,
   runtimeScene: null,
   logs: [],
@@ -118,6 +122,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, depthMap: action.payload };
     case "SET_DEPTH_ASSET":
       return { ...state, depthAsset: action.payload };
+    case "SET_SEMANTIC_ASSET":
+      return { ...state, semanticAsset: action.payload };
     case "SET_SPATIAL_SCENE":
       return { ...state, spatialScene: action.payload };
     case "SET_RUNTIME_SCENE":

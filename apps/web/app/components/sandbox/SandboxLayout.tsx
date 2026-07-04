@@ -7,6 +7,8 @@ import { RegistryPanel } from "./RegistryPanel";
 import { PipelineStatusPanel } from "./PipelineStatusPanel";
 import { SpatialScenePanel } from "./SpatialScenePanel";
 import { DepthAnalysisPanel } from "./DepthAnalysisPanel";
+import { SemanticAnalysisPanel } from "./SemanticAnalysisPanel";
+import { SemanticOverlayPanel } from "./SemanticOverlayPanel";
 import { PipelinePanel } from "./PipelinePanel";
 import { ViewerHost } from "./ViewerHost";
 import { ViewerStatusPanel } from "./ViewerStatusPanel";
@@ -40,6 +42,8 @@ export function SandboxLayout() {
           <SpatialScenePanel />
           <PipelineInspector />
           <DepthAnalysisPanel />
+          <SemanticAnalysisPanel />
+          <SemanticOverlayPanel />
           {REMAINING_PANELS.map((title) => (
             <PipelinePanel key={title} title={title} />
           ))}

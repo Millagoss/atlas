@@ -14,6 +14,22 @@ export function createAiEngine(_config: AiEngineConfig): void {
 export type { DepthProvider } from "./depth.js";
 export { MockDepthProvider, createMockDepthProvider } from "./depth.js";
 
+export type { SegmentationProvider } from "./segmentation.js";
+export {
+  MockSegmentationProvider,
+  createMockSegmentationProvider,
+  DEFAULT_SEMANTIC_CLASSES,
+  SEMANTIC_CLASS_BUILDING,
+  SEMANTIC_CLASS_SKY,
+  SEMANTIC_CLASS_GROUND,
+  SEMANTIC_CLASS_VEGETATION,
+  SEMANTIC_OVERLAY_COLORS,
+  SEMANTIC_OVERLAY_FALLBACK_COLOR,
+  getSemanticClassColor,
+  renderSemanticOverlayRgba,
+} from "./segmentation.js";
+export type { SemanticOverlayImage } from "./segmentation.js";
+
 export type {
   DepthAnythingProviderOptions,
   DepthAnythingProviderState,

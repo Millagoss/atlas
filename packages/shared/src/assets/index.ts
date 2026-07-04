@@ -9,18 +9,23 @@ export type {
   ImageAsset,
   ProcessedImageAsset,
   DepthAsset,
+  SemanticAsset,
+  SemanticMask,
+  SemanticRegion,
   SpatialScene,
   SpatialSceneNode,
   SpatialSceneInitOptions,
   AnyAsset,
   AssetInitOptions,
   DimensionedAssetInitOptions,
+  SemanticAssetInitOptions,
 } from "./types.js";
 
 export {
   createImageAsset,
   createProcessedImageAsset,
   createDepthAsset,
+  createSemanticAsset,
   createSpatialScene,
 } from "./factories.js";
 
