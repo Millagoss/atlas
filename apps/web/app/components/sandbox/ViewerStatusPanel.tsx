@@ -52,6 +52,37 @@ export function ViewerStatusPanel() {
             </div>
             {viewerDiagnostics ? (
               <>
+                {viewerDiagnostics.performance ? (
+                  <>
+                    <div className="border-t pt-2 mt-1">
+                      <span className="text-xs font-medium text-muted-foreground">Performance</span>
+                      <p className="font-mono text-xs">
+                        {viewerDiagnostics.performance.fps} fps ·{" "}
+                        {viewerDiagnostics.performance.frameTimeMs.toFixed(1)} ms/frame
+                        {viewerDiagnostics.performance.gpuMemoryMb !== null
+                          ? ` · GPU ~${String(viewerDiagnostics.performance.gpuMemoryMb)} MB free`
+                          : null}
+                      </p>
+                      <p className="font-mono text-xs">
+                        meshes: {viewerDiagnostics.performance.activeMeshes} · geos:{" "}
+                        {viewerDiagnostics.performance.geometryCount} · tex:{" "}
+                        {viewerDiagnostics.performance.textureCount}
+                      </p>
+                      <p className="font-mono text-xs">
+                        cache: {viewerDiagnostics.performance.cachedGeometries} geo /{" "}
+                        {viewerDiagnostics.performance.cachedTextures} tex · hits{" "}
+                        {viewerDiagnostics.performance.geometryCacheHits}/
+                        {viewerDiagnostics.performance.geometryCacheMisses} geo ·{" "}
+                        {viewerDiagnostics.performance.textureCacheHits}/
+                        {viewerDiagnostics.performance.textureCacheMisses} tex
+                      </p>
+                      <p className="text-xs">
+                        render loop:{" "}
+                        {viewerDiagnostics.performance.renderLoopActive ? "active" : "idle"}
+                      </p>
+                    </div>
+                  </>
+                ) : null}
                 <div className="border-t pt-2 mt-1">
                   <span className="text-xs font-medium text-muted-foreground">Renderer</span>
                   <p className="font-mono text-xs">

@@ -11,6 +11,7 @@ import {
   AxesHelper,
   LineBasicMaterial,
   LineSegments,
+  type MeshStandardMaterial,
   type Object3D,
   type Texture,
 } from "three";
@@ -25,6 +26,7 @@ import { validateSceneOrientation, formatOrientationResult } from "./orientation
 import {
   type LightingConfig,
   type ViewerDiagnostics,
+  type PerformanceDiagnostics,
   type RendererSettings,
   DEFAULT_LIGHTING_CONFIG,
   configureRenderer,
@@ -35,7 +37,16 @@ import {
   disposeSceneBackground,
   loadSceneTexture,
   createMeshMaterial,
+  estimateGpuMemoryMb,
 } from "./rendering.js";
+import {
+  GeometryCache,
+  sharedTextureCache,
+  depthFieldCacheKey,
+  layerCacheKey,
+  countSceneResources,
+  disposeObject3D,
+} from "./resources.js";
 
 export type ViewerLifecycleEvent =
   "viewer:initialized" | "viewer:scene-loaded" | "viewer:scene-updated" | "viewer:disposed";
@@ -52,6 +63,8 @@ export interface ViewerConfig {
   debug?: boolean;
 }
 
+const FPS_SAMPLE_WINDOW = 30;
+
 export class Viewer {
   private renderer: WebGLRenderer | null = null;
   private scene: Scene | null = null;
@@ -61,11 +74,22 @@ export class Viewer {
   private disposed = false;
   private controls: CameraControls | null = null;
   private sceneTexture: Texture | null = null;
+  private activeTextureUrl: string | undefined;
   private shadowsEnabled = false;
   private rendererSettings: RendererSettings | null = null;
   private lightingConfig: LightingConfig;
   private debugEnabled: boolean;
   private lastFrameTime = 0;
+  private needsRender = true;
+  private renderLoopActive = false;
+  private readonly geometryCache = new GeometryCache();
+  private readonly frameTimes: number[] = [];
+  private lastFps = 0;
+  private lastFrameTimeMs = 0;
+
+  private readonly onNavigation: NavigationCallback = () => {
+    this.requestRender();
+  };
 
   constructor(private readonly config: ViewerConfig) {
     this.lightingConfig = { ...DEFAULT_LIGHTING_CONFIG, ...config.lighting };
@@ -116,43 +140,46 @@ export class Viewer {
     }
 
     this.controls = new CameraControls(this.camera, this.canvas);
+    this.controls.addListener(this.onNavigation);
     this.controls.enable();
 
     this.lastFrameTime = 0;
-    this.startRenderLoop();
+    this.requestRender();
     console.log("[Atlas Viewer] Renderer Initialized");
   }
 
   loadScene(spatialScene: SpatialScene, textureUrl?: string): void {
     if (this.disposed || !this.scene || !this.sceneGroup) return;
 
-    this.clearSceneGroup();
-    this.buildSceneGraph(spatialScene, this.sceneGroup);
-    this.validateAndLogOrientation(spatialScene);
-    this.applyTexture(textureUrl ?? this.config.textureUrl);
-
-    const isUpdate = this.sceneGroup.children.length > 0;
-    if (isUpdate) {
-      this.frameScene();
-      console.log("[Atlas Viewer] Scene Loaded");
-    }
+    this.setScene(spatialScene, textureUrl);
+    this.frameScene();
+    console.log("[Atlas Viewer] Scene Loaded");
   }
 
   replaceScene(spatialScene: SpatialScene, textureUrl?: string): void {
     if (this.disposed || !this.scene || !this.sceneGroup) return;
 
+    this.setScene(spatialScene, textureUrl);
+    this.frameScene();
+    console.log("[Atlas Viewer] Scene Updated");
+  }
+
+  private setScene(spatialScene: SpatialScene, textureUrl?: string): void {
     this.clearSceneGroup();
+    if (!this.sceneGroup) return;
     this.buildSceneGraph(spatialScene, this.sceneGroup);
     this.validateAndLogOrientation(spatialScene);
     this.applyTexture(textureUrl ?? this.config.textureUrl);
-    this.frameScene();
-    console.log("[Atlas Viewer] Scene Updated");
+    this.requestRender();
   }
 
   getDiagnostics(): ViewerDiagnostics | null {
     if (!this.rendererSettings) return null;
 
     const camState = this.controls?.cameraState ?? null;
+    const geoStats = this.geometryCache.getStats();
+    const texStats = sharedTextureCache.getStats();
+    const resourceCounts = countSceneResources(this.sceneGroup);
 
     return {
       renderer: this.rendererSettings,
@@ -168,6 +195,29 @@ export class Viewer {
             isTransitioning: camState.isTransitioning,
           }
         : null,
+      performance: this.buildPerformanceDiagnostics(resourceCounts, geoStats, texStats),
+    };
+  }
+
+  private buildPerformanceDiagnostics(
+    resourceCounts: ReturnType<typeof countSceneResources>,
+    geoStats: ReturnType<GeometryCache["getStats"]>,
+    texStats: ReturnType<typeof sharedTextureCache.getStats>,
+  ): PerformanceDiagnostics {
+    return {
+      fps: this.lastFps,
+      frameTimeMs: this.lastFrameTimeMs,
+      gpuMemoryMb: this.renderer ? estimateGpuMemoryMb(this.renderer) : null,
+      geometryCount: resourceCounts.geometryCount,
+      textureCount: resourceCounts.textureCount,
+      activeMeshes: resourceCounts.activeMeshes,
+      cachedGeometries: geoStats.size,
+      cachedTextures: texStats.size,
+      geometryCacheHits: geoStats.hits,
+      geometryCacheMisses: geoStats.misses,
+      textureCacheHits: texStats.hits,
+      textureCacheMisses: texStats.misses,
+      renderLoopActive: this.renderLoopActive,
     };
   }
 
@@ -176,13 +226,16 @@ export class Viewer {
 
     this.stopRenderLoop();
     this.clearSceneGroup();
-    this.disposeTexture();
+    this.releaseTexture();
     disposeSceneBackground(this.scene);
 
     if (this.controls) {
+      this.controls.removeListener(this.onNavigation);
       this.controls.dispose();
       this.controls = null;
     }
+
+    this.geometryCache.clear();
 
     if (this.renderer) {
       this.renderer.dispose();
@@ -222,20 +275,34 @@ export class Viewer {
 
   resetCamera(): void {
     this.controls?.resetCamera();
+    this.requestRender();
+  }
+
+  /** Force a render on the next animation frame (e.g. after scene load). */
+  requestRender(): void {
+    this.needsRender = true;
+    if (!this.renderLoopActive && !this.disposed) {
+      this.startRenderLoop();
+    }
   }
 
   private applyTexture(url: string | undefined): void {
     if (!url || !this.sceneGroup) return;
+    if (url === this.activeTextureUrl && this.sceneTexture) return;
 
     void loadSceneTexture(url)
-      .then((texture) => {
+      .then((loaded) => {
         if (this.disposed) {
-          texture.dispose();
+          loaded.dispose();
           return;
         }
-        this.disposeTexture();
+
+        const texture = sharedTextureCache.acquire(url, loaded);
+        this.releaseTexture();
+        this.activeTextureUrl = url;
         this.sceneTexture = texture;
         this.updateMeshMaterials(texture);
+        this.requestRender();
         console.log("[Atlas Viewer] Materials Applied");
       })
       .catch(() => {
@@ -253,10 +320,14 @@ export class Viewer {
 
       const oldMat = mesh.material;
       mesh.material = createMeshMaterial(texture);
+      const disposeMat = (m: MeshStandardMaterial) => {
+        m.map = null;
+        m.dispose();
+      };
       if (Array.isArray(oldMat)) {
-        for (const m of oldMat) m.dispose();
+        for (const m of oldMat) disposeMat(m as MeshStandardMaterial);
       } else {
-        oldMat.dispose();
+        disposeMat(oldMat as MeshStandardMaterial);
       }
 
       if (this.shadowsEnabled && nodeName !== "image-plane") {
@@ -275,11 +346,12 @@ export class Viewer {
     return undefined;
   }
 
-  private disposeTexture(): void {
-    if (this.sceneTexture) {
-      this.sceneTexture.dispose();
-      this.sceneTexture = null;
+  private releaseTexture(): void {
+    if (this.activeTextureUrl) {
+      sharedTextureCache.release(this.activeTextureUrl);
+      this.activeTextureUrl = undefined;
     }
+    this.sceneTexture = null;
   }
 
   private validateAndLogOrientation(spatialScene: SpatialScene): void {
@@ -290,6 +362,7 @@ export class Viewer {
   private frameScene(): void {
     if (this.controls && this.sceneGroup) {
       this.controls.resetForScene(this.sceneGroup);
+      this.requestRender();
     }
   }
 
@@ -305,24 +378,7 @@ export class Viewer {
   }
 
   private disposeObject(object: Object3D): void {
-    const collectAndDispose = (obj: Object3D): void => {
-      if (obj instanceof Mesh) {
-        const meshObj = obj as Mesh;
-        meshObj.geometry.dispose();
-        const mat = meshObj.material;
-        if (Array.isArray(mat)) {
-          for (const m of mat) {
-            m.dispose();
-          }
-        } else {
-          mat.dispose();
-        }
-      }
-      for (const child of obj.children) {
-        collectAndDispose(child);
-      }
-    };
-    collectAndDispose(object);
+    disposeObject3D(object, (geo) => this.geometryCache.isCached(geo));
   }
 
   private buildSceneGraph(spatialScene: SpatialScene, parent: Group): void {
@@ -363,7 +419,7 @@ export class Viewer {
       mesh.position.z = 0;
       group.add(mesh);
     } else if (node.name === "depth-field") {
-      const geometry = this.createDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
+      const geometry = this.getDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
       mesh = new Mesh(geometry, createMeshMaterial(null));
       mesh.position.z = 0;
       if (this.shadowsEnabled) {
@@ -373,7 +429,7 @@ export class Viewer {
       group.add(mesh);
     } else if (node.name.startsWith("depth-layer-")) {
       const layerName = node.name.replace("depth-layer-", "");
-      const geometry = this.createLayerGeometry(spatialScene, layerName);
+      const geometry = this.getLayerGeometry(spatialScene, layerName);
       if (geometry) {
         mesh = new Mesh(geometry, createMeshMaterial(null));
         if (this.shadowsEnabled) {
@@ -401,10 +457,7 @@ export class Viewer {
     return group;
   }
 
-  private createLayerGeometry(
-    spatialScene: SpatialScene,
-    layerName: string,
-  ): BufferGeometry | null {
+  private getLayerGeometry(spatialScene: SpatialScene, layerName: string): BufferGeometry | null {
     const meta = spatialScene.metadata;
     const layers = meta["layers"] as
       | {
@@ -416,33 +469,41 @@ export class Viewer {
         }[]
       | undefined;
 
-    if (!Array.isArray(layers)) {
-      return null;
-    }
+    if (!Array.isArray(layers)) return null;
 
     const layerData = layers.find((l) => l.layerName === layerName);
-    if (!layerData) {
-      return null;
-    }
+    if (!layerData) return null;
 
     const { positions, normals, indices } = layerData;
-    if (positions.length === 0 || normals.length === 0 || indices.length === 0) {
-      return null;
-    }
+    if (positions.length === 0 || normals.length === 0 || indices.length === 0) return null;
 
+    const cacheKey = layerCacheKey(layerName, positions, normals, indices);
+    const cached = this.geometryCache.get(cacheKey);
+    if (cached) return cached;
+
+    const geometry = this.buildLayerGeometry(positions, normals, indices, layerData.bounds);
+    this.geometryCache.set(cacheKey, geometry);
+    return geometry;
+  }
+
+  private buildLayerGeometry(
+    positions: number[],
+    normals: number[],
+    indices: number[],
+    bounds: { min: { x: number; y: number }; max: { x: number; y: number } } | undefined,
+  ): BufferGeometry {
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
     geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
     geometry.setIndex(indices);
 
-    const uvs = this.computeLayerUvs(positions, layerData.bounds);
+    const uvs = this.computeLayerUvs(positions, bounds);
     if (uvs) {
       geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
     }
 
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
-
     return geometry;
   }
 
@@ -470,7 +531,7 @@ export class Viewer {
     return uvs;
   }
 
-  private createDepthFieldGeometry(spatialScene: SpatialScene): BufferGeometry | null {
+  private getDepthFieldGeometry(spatialScene: SpatialScene): BufferGeometry | null {
     const meta = spatialScene.metadata;
     const positions = meta["meshPositions"];
     const normals = meta["meshNormals"];
@@ -483,10 +544,31 @@ export class Viewer {
       return null;
     }
 
+    const cacheKey = depthFieldCacheKey(meta);
+    const cached = this.geometryCache.get(cacheKey);
+    if (cached) return cached;
+
+    const geometry = this.buildDepthFieldGeometry(positions, normals, indices, meta);
+    this.geometryCache.set(cacheKey, geometry);
+    return geometry;
+  }
+
+  private buildDepthFieldGeometry(
+    positions: unknown[],
+    normals: unknown[],
+    indices: unknown[],
+    meta: Record<string, unknown>,
+  ): BufferGeometry {
     const geometry = new BufferGeometry();
-    geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
-    geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
-    geometry.setIndex(indices);
+    geometry.setAttribute(
+      "position",
+      new Float32BufferAttribute(new Float32Array(positions as number[]), 3),
+    );
+    geometry.setAttribute(
+      "normal",
+      new Float32BufferAttribute(new Float32Array(normals as number[]), 3),
+    );
+    geometry.setIndex(indices as number[]);
 
     const uvs = this.computeMeshUvs(positions, meta);
     if (uvs) {
@@ -495,7 +577,6 @@ export class Viewer {
 
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
-
     return geometry;
   }
 
@@ -555,22 +636,54 @@ export class Viewer {
     group.add(lines);
   }
 
+  private isAnimating(): boolean {
+    if (!this.controls) return false;
+    return this.controls.mode !== "idle" || this.controls.isTransitioning;
+  }
+
+  private recordFrameTime(deltaMs: number): void {
+    if (deltaMs <= 0) return;
+    this.lastFrameTimeMs = Math.round(deltaMs * 10) / 10;
+    this.frameTimes.push(deltaMs);
+    if (this.frameTimes.length > FPS_SAMPLE_WINDOW) {
+      this.frameTimes.shift();
+    }
+    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    this.lastFps = Math.round(1000 / avg);
+  }
+
   private startRenderLoop(): void {
     if (!this.renderer || !this.scene || !this.camera) return;
     if (typeof requestAnimationFrame === "undefined") return;
+    if (this.renderLoopActive) return;
+
+    this.renderLoopActive = true;
 
     const animate = (time: number) => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        this.renderLoopActive = false;
+        return;
+      }
 
       const delta = this.lastFrameTime > 0 ? time - this.lastFrameTime : 0;
       this.lastFrameTime = time;
 
-      this.controls?.update(delta);
+      const transitioning = this.controls?.update(delta) ?? false;
+      const animating = this.isAnimating() || transitioning;
+      const shouldRender = this.needsRender || animating;
 
-      if (this.renderer && this.scene && this.camera) {
+      if (shouldRender && this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
+        this.recordFrameTime(delta);
+        this.needsRender = false;
       }
-      this.animationId = requestAnimationFrame(animate);
+
+      if (animating || this.needsRender) {
+        this.animationId = requestAnimationFrame(animate);
+      } else {
+        this.animationId = null;
+        this.renderLoopActive = false;
+      }
     };
 
     this.animationId = requestAnimationFrame(animate);
@@ -581,6 +694,7 @@ export class Viewer {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
     }
+    this.renderLoopActive = false;
   }
 }
 
@@ -590,6 +704,7 @@ export function createViewer(config: ViewerConfig): Viewer {
 
 export type {
   ViewerDiagnostics,
+  PerformanceDiagnostics,
   LightingConfig,
   RendererSettings,
   CameraDiagnostics,

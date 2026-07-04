@@ -41,11 +41,28 @@ export interface CameraDiagnostics {
   isTransitioning: boolean;
 }
 
+export interface PerformanceDiagnostics {
+  fps: number;
+  frameTimeMs: number;
+  gpuMemoryMb: number | null;
+  geometryCount: number;
+  textureCount: number;
+  activeMeshes: number;
+  cachedGeometries: number;
+  cachedTextures: number;
+  geometryCacheHits: number;
+  geometryCacheMisses: number;
+  textureCacheHits: number;
+  textureCacheMisses: number;
+  renderLoopActive: boolean;
+}
+
 export interface ViewerDiagnostics {
   renderer: RendererSettings;
   lighting: LightingConfig;
   shadowsEnabled: boolean;
   camera: CameraDiagnostics | null;
+  performance: PerformanceDiagnostics | null;
 }
 
 export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
@@ -183,6 +200,21 @@ export function disposeSceneBackground(scene: Scene | null): void {
   if (bg instanceof Texture) {
     bg.dispose();
   }
+}
+
+export function estimateGpuMemoryMb(renderer: WebGLRenderer): number | null {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension("WEBGL_debug_renderer_info") as {
+      GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX?: number;
+    } | null;
+    if (!ext?.GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX) return null;
+    const mem = gl.getParameter(ext.GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX) as number;
+    if (typeof mem === "number" && mem > 0) return Math.round(mem / (1024 * 1024));
+  } catch {
+    /* unavailable */
+  }
+  return null;
 }
 
 export function loadSceneTexture(url: string): Promise<Texture> {

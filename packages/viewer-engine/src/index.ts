@@ -3,6 +3,7 @@ export type {
   ViewerConfig,
   ViewerLifecycleEvent,
   ViewerDiagnostics,
+  PerformanceDiagnostics,
   LightingConfig,
   RendererSettings,
   CameraDiagnostics,
@@ -14,6 +15,17 @@ export {
   configureShadows,
   createMeshMaterial,
 } from "./rendering.js";
+export {
+  GeometryCache,
+  TextureCache,
+  sharedTextureCache,
+  depthFieldCacheKey,
+  layerCacheKey,
+  hashNumericArray,
+  countSceneResources,
+  disposeObject3D,
+} from "./resources.js";
+export type { CacheStats, SceneResourceCounts } from "./resources.js";
 export { CameraControls, ORBIT_LIMITS } from "./camera-controls.js";
 export type {
   CameraState,

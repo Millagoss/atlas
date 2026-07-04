@@ -346,6 +346,9 @@ describe("Viewer", () => {
     expect(diag?.camera?.fov).toBe(50);
     expect(typeof diag?.camera?.distance).toBe("number");
     expect(typeof diag?.camera?.isTransitioning).toBe("boolean");
+    expect(diag?.performance).not.toBeNull();
+    expect(typeof diag?.performance?.fps).toBe("number");
+    expect(typeof diag?.performance?.renderLoopActive).toBe("boolean");
 
     viewer.dispose();
   });
@@ -702,5 +705,36 @@ describe("Viewer", () => {
     viewer.dispose();
 
     expect(viewer.getDiagnostics()).toBeNull();
+  });
+
+  it("reuses geometry cache when reloading scene with same mesh data", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(noop);
+
+    const { Viewer } = await import("../viewer.js");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+    viewer.initialize();
+
+    const meshPositions = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+    const meshNormals = [0, 0, 1, 0, 0, 1, 0, 0, 1];
+    const meshIndices = [0, 1, 2];
+    const baseMeta = {
+      meshPositions,
+      meshNormals,
+      meshIndices,
+      meshBoundsMin: { x: 0, y: 0 },
+      meshBoundsMax: { x: 1, y: 1 },
+    };
+
+    viewer.loadScene(makeScene({ id: "scene-a", metadata: baseMeta }));
+    logSpy.mockClear();
+
+    viewer.replaceScene(makeScene({ id: "scene-b", metadata: baseMeta }));
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\[Atlas Viewer\] Geometry cache hit:/),
+    );
+
+    viewer.dispose();
+    logSpy.mockRestore();
   });
 });

@@ -1,9 +1,26 @@
 import { describe, it, expect } from "vitest";
 import { sandboxReducer, initialState, type SandboxState, type LogEntry } from "./stores/sandbox";
+import type { PerformanceDiagnostics } from "@atlas/viewer-engine";
 
 function log(message: string, level: LogEntry["level"] = "info"): LogEntry {
   return { timestamp: "2025-06-29T12:00:00.000Z", level, message };
 }
+
+const mockPerformance: PerformanceDiagnostics = {
+  fps: 60,
+  frameTimeMs: 16.7,
+  gpuMemoryMb: null,
+  geometryCount: 1,
+  textureCount: 1,
+  activeMeshes: 1,
+  cachedGeometries: 0,
+  cachedTextures: 0,
+  geometryCacheHits: 0,
+  geometryCacheMisses: 0,
+  textureCacheHits: 0,
+  textureCacheMisses: 0,
+  renderLoopActive: false,
+};
 
 describe("sandbox state store", () => {
   it("initial state has null/empty defaults", () => {
@@ -151,6 +168,7 @@ describe("sandbox state store", () => {
       },
       shadowsEnabled: true,
       camera: null,
+      performance: mockPerformance,
     };
     const next = sandboxReducer(initialState, {
       type: "SET_VIEWER_DIAGNOSTICS",
@@ -181,6 +199,7 @@ describe("sandbox state store", () => {
         },
         shadowsEnabled: false,
         camera: null,
+        performance: mockPerformance,
       },
     });
     const next = sandboxReducer(withDiag, { type: "SET_VIEWER_DIAGNOSTICS", payload: null });

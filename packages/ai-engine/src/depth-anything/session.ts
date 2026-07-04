@@ -123,7 +123,8 @@ async function createSession(
         throw new Error(`ONNX model did not return output tensor "${outputName}"`);
       }
       const [outHeight, outWidth] = resolveOutputShape(output.dims, width, height);
-      return { values: output.data, width: outWidth, height: outHeight };
+      // ponytail: copy ONNX output so ORT can reclaim its internal buffer
+      return { values: new Float32Array(output.data), width: outWidth, height: outHeight };
     },
   };
 }
