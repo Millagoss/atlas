@@ -7,16 +7,15 @@
 import type { DepthAsset, ImageAsset, SpatialScene, SpatialSceneNode } from "@atlas/shared";
 import { createSpatialScene, generateId } from "@atlas/shared";
 import {
-  createFlatDepthBuffer,
   generateAdaptiveMesh,
   generateMultiLayerMesh,
-  readNormalizedDepth,
   DEFAULT_LAYER_THRESHOLDS,
   type MeshGeometryData,
   type LayerGeometryData,
   type LayerThresholds,
   type MultiLayerMeshResult,
 } from "./mesh.js";
+import { resolveNormalizedDepth } from "./depth.js";
 
 /**
  * Strategy that builds a {@link SpatialScene} from an {@link ImageAsset} and a
@@ -74,16 +73,6 @@ function serializeMultiLayerResult(result: MultiLayerMeshResult): Record<string,
     layerGenerationTimeMs: result.generationTimeMs,
     layers: result.layers.map(serializeLayerGeometry),
   };
-}
-
-function resolveNormalizedDepth(depth: DepthAsset): Float32Array {
-  const fromAsset = readNormalizedDepth(depth.metadata["normalizedDepth"], depth.dimensions);
-  if (fromAsset) return fromAsset;
-
-  const mean = depth.metadata["meanDepth"];
-  const fallbackValue =
-    typeof mean === "number" && Number.isFinite(mean) ? Math.max(0, Math.min(1, mean / 10)) : 0.5;
-  return createFlatDepthBuffer(depth.dimensions, fallbackValue);
 }
 
 /**

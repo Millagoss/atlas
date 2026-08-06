@@ -3,6 +3,7 @@ import {
   AssetRegistry,
   createDepthAsset,
   createSemanticAsset,
+  createSceneAnalysisAsset,
   createSpatialScene,
   generateId,
   type ImageAsset,
@@ -17,7 +18,14 @@ import type {
   IngestionLogLevel,
 } from "../index";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SpatialSceneBuilder } from "@atlas/scene-engine";
+import type { SceneAnalyzer, SpatialSceneBuilder } from "@atlas/scene-engine";
+import { Pipeline } from "@atlas/pipeline";
+import {
+  ingestImageStage,
+  createGenerateDepthStage,
+  createGenerateSemanticsStage,
+  createBuildSpatialSceneStage,
+} from "../stages";
 
 interface CapturedLog {
   level: IngestionLogLevel;
@@ -102,6 +110,36 @@ function fakeSegmentationProvider(): SegmentationProvider {
   };
 }
 
+function fakeSceneAnalyzer(): SceneAnalyzer {
+  return {
+    analyze: (image, depth, semantic) =>
+      Promise.resolve(
+        createSceneAnalysisAsset({
+          mimeType: "application/json",
+          dimensions: image.dimensions,
+          sourceImageId: image.id,
+          sourceDepthId: depth.id,
+          sourceSemanticId: semantic.id,
+          regions: [
+            {
+              id: `${semantic.id}:region:1:0`,
+              classIndex: 1,
+              label: "sky",
+              componentIndex: 0,
+              pixelCount: image.dimensions.width * image.dimensions.height,
+              coverage: 1,
+              confidence: 0.9,
+              bounds: { x: 0, y: 0, width: 1, height: 1 },
+              centroid: { x: 0.5, y: 0.5 },
+              depth: { min: 0.4, max: 0.6, mean: 0.5 },
+            },
+          ],
+          processingTime: 4,
+        }),
+      ),
+  };
+}
+
 function fakeSceneBuilder(): SpatialSceneBuilder {
   return {
     build: (image: ImageAsset, depth: DepthAsset) =>
@@ -124,6 +162,7 @@ function fakePipeline() {
   return createIngestionPipeline({
     depthProvider: fakeDepthProvider(),
     segmentationProvider: fakeSegmentationProvider(),
+    sceneAnalyzer: fakeSceneAnalyzer(),
     sceneBuilder: fakeSceneBuilder(),
   });
 }
@@ -157,11 +196,37 @@ describe("ingestImage", () => {
       expect(asset.metadata["previewUrl"]).toBe("blob:preview");
       expect(result.data.depth.type).toBe("depth");
       expect(result.data.semantic.type).toBe("semantic");
+      expect(result.data.analysis.type).toBe("scene-analysis");
       expect(result.data.scene.type).toBe("spatial-scene");
     }
-    expect(registry.size()).toBe(2);
+    expect(registry.size()).toBe(5);
     expect(registry.getByType("image")).toHaveLength(1);
+    expect(registry.getByType("depth")).toHaveLength(1);
     expect(registry.getByType("semantic")).toHaveLength(1);
+    expect(registry.getByType("scene-analysis")).toHaveLength(1);
+    expect(registry.getByType("spatial-scene")).toHaveLength(1);
+  });
+
+  it("registers five first-class assets after a fresh successful ingestion", async () => {
+    const registry = new AssetRegistry();
+    const pipeline = fakePipeline();
+    const extractor = fakeExtractor({ dimensions: { width: 4, height: 4 }, previewUrl: "blob" });
+    const logger = capturingLogger().logger;
+
+    const result = await ingestImage(makeFile("a.png", "image/png"), {
+      registry,
+      pipeline,
+      extractor,
+      logger,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(registry.size()).toBe(5);
+    expect(registry.getByType("image")).toHaveLength(1);
+    expect(registry.getByType("depth")).toHaveLength(1);
+    expect(registry.getByType("semantic")).toHaveLength(1);
+    expect(registry.getByType("scene-analysis")).toHaveLength(1);
+    expect(registry.getByType("spatial-scene")).toHaveLength(1);
   });
 
   it("registers the SemanticAsset in the Asset Registry", async () => {
@@ -183,7 +248,7 @@ describe("ingestImage", () => {
     expect(semantics[0]?.type).toBe("semantic");
   });
 
-  it("emits the full lifecycle log sequence including semantic generation", async () => {
+  it("emits the full lifecycle log sequence including semantic generation and scene analysis", async () => {
     const registry = new AssetRegistry();
     const pipeline = fakePipeline();
     const extractor = fakeExtractor({ dimensions: { width: 1, height: 1 }, previewUrl: "blob" });
@@ -200,8 +265,37 @@ describe("ingestImage", () => {
     expect(messages.some((m) => m.startsWith("Semantic Generation Completed:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Detected Classes:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Semantic Processing Duration:"))).toBe(true);
+    expect(messages).toContain("Scene Analysis Started");
+    expect(messages.some((m) => m.startsWith("Scene Analysis Completed:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Connected Regions:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Scene Analysis Duration:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Pipeline Completed"))).toBe(true);
     expect(messages.some((m) => m.startsWith("SpatialScene Created:"))).toBe(true);
+  });
+
+  it("returns PIPELINE_INCOMPLETE when analysis output is missing", async () => {
+    const registry = new AssetRegistry();
+    // Pipeline without analyze-scene — produces depth/semantic/scene but no analysis.
+    const pipeline = new Pipeline({
+      stages: [
+        ingestImageStage,
+        createGenerateDepthStage(fakeDepthProvider()),
+        createGenerateSemanticsStage(fakeSegmentationProvider()),
+        createBuildSpatialSceneStage(fakeSceneBuilder()),
+      ],
+    });
+    const extractor = fakeExtractor({ dimensions: { width: 2, height: 2 }, previewUrl: "blob" });
+    const logger = capturingLogger().logger;
+
+    const result = await ingestImage(makeFile("a.png", "image/png"), {
+      registry,
+      pipeline,
+      extractor,
+      logger,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("PIPELINE_INCOMPLETE");
   });
 
   it("rejects an unsupported file type without registering or running the pipeline", async () => {
@@ -280,10 +374,10 @@ describe("ingestImage", () => {
 
   it("puts the created ImageAsset into the pipeline context", async () => {
     const registry = new AssetRegistry();
-    // Use pre-configured pipeline; add a probe stage AFTER the scene builder
     const pipeline = createIngestionPipeline({
       depthProvider: fakeDepthProvider(),
       segmentationProvider: fakeSegmentationProvider(),
+      sceneAnalyzer: fakeSceneAnalyzer(),
       sceneBuilder: fakeSceneBuilder(),
     });
     let seenAsset: unknown = undefined;

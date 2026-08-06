@@ -8,6 +8,7 @@
 
 import { generateId } from "../utils/index.js";
 import type {
+  AnalyzedSemanticRegion,
   AssetInitOptions,
   AssetMetadata,
   DepthAsset,
@@ -15,6 +16,8 @@ import type {
   DimensionedAssetInitOptions,
   ImageAsset,
   ProcessedImageAsset,
+  SceneAnalysisAsset,
+  SceneAnalysisAssetInitOptions,
   SemanticAsset,
   SemanticAssetInitOptions,
   SemanticMask,
@@ -41,6 +44,7 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
     dimensions?: Dimensions;
     root?: SpatialSceneNode;
     masks?: SemanticMask;
+    regions?: readonly AnalyzedSemanticRegion[];
   };
   const meta = obj.metadata;
   if (meta && typeof meta === "object") {
@@ -58,7 +62,22 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
   if (masks && typeof masks === "object") {
     freezeSemanticMask(masks);
   }
+  const regions = obj.regions;
+  if (regions && Array.isArray(regions)) {
+    freezeAnalyzedRegions(regions);
+  }
   return Object.freeze(asset);
+}
+
+/** Deep-freeze analyzed regions and every nested bounds/centroid/depth record. */
+function freezeAnalyzedRegions(regions: readonly AnalyzedSemanticRegion[]): void {
+  for (const region of regions) {
+    Object.freeze(region.bounds);
+    Object.freeze(region.centroid);
+    Object.freeze(region.depth);
+    Object.freeze(region);
+  }
+  Object.freeze(regions);
 }
 
 /** Deep-freeze a semantic mask and all its regions, enforcing immutability. */
@@ -163,6 +182,30 @@ export function createSemanticAsset(options: SemanticAssetInitOptions): Semantic
     classes: Object.freeze([...options.classes]),
     masks: options.masks,
     confidence: options.confidence,
+    processingTime: options.processingTime,
+  });
+}
+
+/**
+ * Create an immutable {@link SceneAnalysisAsset}.
+ *
+ * Regions are deep-frozen (including nested bounds, centroid, and depth).
+ * `regionCount` is derived from `regions.length`.
+ */
+export function createSceneAnalysisAsset(
+  options: SceneAnalysisAssetInitOptions,
+): SceneAnalysisAsset {
+  const base = buildBaseFields(options);
+  const regions = Object.freeze([...options.regions]);
+  return freezeAsset<SceneAnalysisAsset>({
+    ...base,
+    type: "scene-analysis",
+    dimensions: options.dimensions,
+    sourceImageId: options.sourceImageId,
+    sourceDepthId: options.sourceDepthId,
+    sourceSemanticId: options.sourceSemanticId,
+    regions,
+    regionCount: regions.length,
     processingTime: options.processingTime,
   });
 }

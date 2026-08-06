@@ -16,6 +16,11 @@ import type {
   SemanticAsset,
   SemanticMask,
   SemanticRegion,
+  AnalyzedSemanticRegion,
+  NormalizedBounds2D,
+  NormalizedPoint2D,
+  RegionDepthStatistics,
+  SceneAnalysisAsset,
   SpatialScene,
   SpatialSceneNode,
 } from "./types.js";
@@ -25,8 +30,12 @@ const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
   "processed-image",
   "depth",
   "semantic",
+  "scene-analysis",
   "spatial-scene",
 ]);
+
+/** Floating-point slack for bounds.x + bounds.width <= 1 (and height). */
+const BOUNDS_EPSILON = 1e-9;
 
 const ISO_8601_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -203,6 +212,106 @@ function validateSemantic(asset: RecordLike): string | null {
   return null;
 }
 
+function isUnitInterval(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isNormalizedPoint(value: unknown): value is NormalizedPoint2D {
+  if (!isRecord(value)) return false;
+  return isUnitInterval(value["x"]) && isUnitInterval(value["y"]);
+}
+
+function isNormalizedBounds(value: unknown): value is NormalizedBounds2D {
+  if (!isRecord(value)) return false;
+  const x = value["x"];
+  const y = value["y"];
+  const width = value["width"];
+  const height = value["height"];
+  if (
+    !isUnitInterval(x) ||
+    !isUnitInterval(y) ||
+    !isUnitInterval(width) ||
+    !isUnitInterval(height)
+  ) {
+    return false;
+  }
+  return x + width <= 1 + BOUNDS_EPSILON && y + height <= 1 + BOUNDS_EPSILON;
+}
+
+function isRegionDepth(value: unknown): value is RegionDepthStatistics {
+  if (!isRecord(value)) return false;
+  const min = value["min"];
+  const max = value["max"];
+  const mean = value["mean"];
+  if (!isUnitInterval(min) || !isUnitInterval(max) || !isUnitInterval(mean)) return false;
+  return min <= mean && mean <= max;
+}
+
+function isAnalyzedSemanticRegion(value: unknown): value is AnalyzedSemanticRegion {
+  if (!isRecord(value)) return false;
+  const id = value["id"];
+  const classIndex = value["classIndex"];
+  const label = value["label"];
+  const componentIndex = value["componentIndex"];
+  const pixelCount = value["pixelCount"];
+  const coverage = value["coverage"];
+  const confidence = value["confidence"];
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    typeof classIndex === "number" &&
+    Number.isInteger(classIndex) &&
+    classIndex >= 0 &&
+    typeof label === "string" &&
+    typeof componentIndex === "number" &&
+    Number.isInteger(componentIndex) &&
+    componentIndex >= 0 &&
+    typeof pixelCount === "number" &&
+    Number.isInteger(pixelCount) &&
+    pixelCount > 0 &&
+    isUnitInterval(coverage) &&
+    isUnitInterval(confidence) &&
+    isNormalizedBounds(value["bounds"]) &&
+    isNormalizedPoint(value["centroid"]) &&
+    isRegionDepth(value["depth"])
+  );
+}
+
+function validateSceneAnalysis(asset: RecordLike): string | null {
+  const baseError = validateBase(asset);
+  if (baseError !== null) return baseError;
+  if (!isDimensions(asset["dimensions"])) {
+    return "asset.dimensions must be { width: integer>0, height: integer>0 }";
+  }
+  for (const key of ["sourceImageId", "sourceDepthId", "sourceSemanticId"] as const) {
+    const value = asset[key];
+    if (typeof value !== "string" || value.length === 0) {
+      return `asset.${key} must be a non-empty string`;
+    }
+  }
+  const regions = asset["regions"];
+  if (!Array.isArray(regions) || !regions.every((r) => isAnalyzedSemanticRegion(r))) {
+    return "asset.regions must be an array of AnalyzedSemanticRegion";
+  }
+  const regionCount = asset["regionCount"];
+  if (
+    typeof regionCount !== "number" ||
+    !Number.isInteger(regionCount) ||
+    regionCount !== regions.length
+  ) {
+    return "asset.regionCount must equal regions.length";
+  }
+  const processingTime = asset["processingTime"];
+  if (
+    typeof processingTime !== "number" ||
+    !Number.isFinite(processingTime) ||
+    processingTime < 0
+  ) {
+    return "asset.processingTime must be a non-negative number";
+  }
+  return null;
+}
+
 /**
  * Validate an arbitrary value as an Atlas {@link Asset}.
  *
@@ -252,6 +361,12 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
       ? { ok: true, data: freezeAssumed(input) as unknown as SemanticAsset }
       : fail(error);
   }
+  if (type === "scene-analysis") {
+    const error = validateSceneAnalysis(input);
+    return error === null
+      ? { ok: true, data: freezeAssumed(input) as unknown as SceneAnalysisAsset }
+      : fail(error);
+  }
   if (type === "spatial-scene") {
     const error = validateSpatialScene(input);
     return error === null
@@ -295,6 +410,18 @@ function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
       }
     }
     Object.freeze(masks);
+  }
+  const analyzedRegions = value["regions"];
+  if (Array.isArray(analyzedRegions)) {
+    for (const region of analyzedRegions) {
+      if (isRecord(region)) {
+        if (isRecord(region["bounds"])) Object.freeze(region["bounds"]);
+        if (isRecord(region["centroid"])) Object.freeze(region["centroid"]);
+        if (isRecord(region["depth"])) Object.freeze(region["depth"]);
+        Object.freeze(region);
+      }
+    }
+    Object.freeze(analyzedRegions);
   }
   return Object.freeze(value);
 }

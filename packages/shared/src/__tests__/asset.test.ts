@@ -4,12 +4,21 @@ import {
   createProcessedImageAsset,
   createDepthAsset,
   createSemanticAsset,
+  createSceneAnalysisAsset,
   createSpatialScene,
   validateAsset,
   serializeAsset,
   deserializeAsset,
 } from "../index.js";
-import type { Asset, AtlasError, AtlasResult, SemanticAsset, SpatialSceneNode } from "../index.js";
+import type {
+  AnalyzedSemanticRegion,
+  Asset,
+  AtlasError,
+  AtlasResult,
+  SceneAnalysisAsset,
+  SemanticAsset,
+  SpatialSceneNode,
+} from "../index.js";
 
 const PNG = "image/png";
 const DIMENSIONS = { width: 640, height: 480 } as const;
@@ -61,6 +70,38 @@ function makeSemanticAsset(
     confidence: 0.9,
     processingTime: 12,
     metadata: { provider: "mock" },
+  });
+}
+
+const SAMPLE_ANALYZED_REGION: AnalyzedSemanticRegion = {
+  id: `${FIXED_ID}:region:0:0`,
+  classIndex: 0,
+  label: "building",
+  componentIndex: 0,
+  pixelCount: 100,
+  coverage: 0.25,
+  confidence: 0.9,
+  bounds: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+  centroid: { x: 0.25, y: 0.4 },
+  depth: { min: 0.1, max: 0.8, mean: 0.45 },
+};
+
+function makeSceneAnalysisAsset(
+  overrides: Partial<{
+    id: string;
+    regions: readonly AnalyzedSemanticRegion[];
+  }> = {},
+): SceneAnalysisAsset {
+  return createSceneAnalysisAsset({
+    mimeType: "application/json",
+    dimensions: DIMENSIONS,
+    id: overrides.id ?? FIXED_ID,
+    createdAt: FIXED_TIMESTAMP,
+    sourceImageId: "img-1",
+    sourceDepthId: "depth-1",
+    sourceSemanticId: FIXED_ID,
+    regions: overrides.regions ?? [SAMPLE_ANALYZED_REGION],
+    processingTime: 8,
   });
 }
 
@@ -194,6 +235,19 @@ describe("Asset System", () => {
       expect(semantic.sourceImageId).toBe(image.id);
       expect(semantic.masks.classMap.length).toBe(DIMENSIONS.width * DIMENSIONS.height);
     });
+
+    it("createSceneAnalysisAsset produces a SceneAnalysisAsset with lineage fields", () => {
+      const asset = makeSceneAnalysisAsset();
+
+      expect(asset.type).toBe("scene-analysis");
+      expect(asset.sourceImageId).toBe("img-1");
+      expect(asset.sourceDepthId).toBe("depth-1");
+      expect(asset.sourceSemanticId).toBe(FIXED_ID);
+      expect(asset.regionCount).toBe(1);
+      expect(asset.regions).toHaveLength(1);
+      expect(asset.regions[0]?.id).toBe(`${FIXED_ID}:region:0:0`);
+      expect(asset.processingTime).toBe(8);
+    });
   });
 
   describe("immutability", () => {
@@ -288,6 +342,27 @@ describe("Asset System", () => {
         asset.masks.regions[0].label = "tampered";
       }).toThrow(TypeError);
     });
+
+    it("deeply freezes a SceneAnalysisAsset and nested region records", () => {
+      const asset = makeSceneAnalysisAsset();
+
+      expect(Object.isFrozen(asset)).toBe(true);
+      expect(Object.isFrozen(asset.regions)).toBe(true);
+      expect(Object.isFrozen(asset.regions[0])).toBe(true);
+      expect(Object.isFrozen(asset.regions[0]?.bounds)).toBe(true);
+      expect(Object.isFrozen(asset.regions[0]?.centroid)).toBe(true);
+      expect(Object.isFrozen(asset.regions[0]?.depth)).toBe(true);
+    });
+
+    it("rejects mutation of analyzed region bounds in strict mode", () => {
+      "use strict";
+      const asset = makeSceneAnalysisAsset();
+
+      expect(() => {
+        // @ts-expect-error -- verifying runtime immutability
+        asset.regions[0].bounds.x = 0.99;
+      }).toThrow(TypeError);
+    });
   });
 
   describe("validation", () => {
@@ -307,6 +382,7 @@ describe("Asset System", () => {
         dimensions: DIMENSIONS,
       });
       const semantic = makeSemanticAsset();
+      const analysis = makeSceneAnalysisAsset();
       const scene = createSpatialScene({
         mimeType: "application/json",
         dimensions: DIMENSIONS,
@@ -317,6 +393,7 @@ describe("Asset System", () => {
       expect(validateAsset(processed).ok).toBe(true);
       expect(validateAsset(depth).ok).toBe(true);
       expect(validateAsset(semantic).ok).toBe(true);
+      expect(validateAsset(analysis).ok).toBe(true);
       expect(validateAsset(scene).ok).toBe(true);
     });
 
@@ -518,6 +595,46 @@ describe("Asset System", () => {
 
       expect(expectError(result).message).toMatch(/processingTime/);
     });
+
+    it("validates a well-formed SceneAnalysisAsset", () => {
+      const analysis = makeSceneAnalysisAsset();
+      const result = validateAsset(analysis);
+
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.data.type).toBe("scene-analysis");
+    });
+
+    it("rejects a scene-analysis asset with mismatched regionCount", () => {
+      const asset = makeSceneAnalysisAsset();
+      const result = validateAsset({ ...asset, regionCount: 99 });
+
+      expect(expectError(result).message).toMatch(/regionCount/);
+    });
+
+    it("rejects a scene-analysis asset with zero pixelCount", () => {
+      const asset = makeSceneAnalysisAsset({
+        regions: [{ ...SAMPLE_ANALYZED_REGION, pixelCount: 0 }],
+      });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/regions/);
+    });
+
+    it("rejects a scene-analysis asset with inverted depth statistics", () => {
+      const asset = makeSceneAnalysisAsset({
+        regions: [{ ...SAMPLE_ANALYZED_REGION, depth: { min: 0.8, max: 0.2, mean: 0.5 } }],
+      });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/regions/);
+    });
+
+    it("rejects a scene-analysis asset with empty sourceDepthId", () => {
+      const asset = makeSceneAnalysisAsset();
+      const result = validateAsset({ ...asset, sourceDepthId: "" });
+
+      expect(expectError(result).message).toMatch(/sourceDepthId/);
+    });
   });
 
   describe("serialization", () => {
@@ -630,6 +747,22 @@ describe("Asset System", () => {
       const result = deserializeAsset(serializeAsset(semantic));
 
       expect(result.ok).toBe(false);
+    });
+
+    it("round-trips a SceneAnalysisAsset through JSON", () => {
+      const analysis = makeSceneAnalysisAsset();
+      const result = deserializeAsset(serializeAsset(analysis));
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error("expected success");
+      const restored = result.data;
+      expect(restored.type).toBe("scene-analysis");
+      expect(restored.id).toBe(FIXED_ID);
+      if (restored.type === "scene-analysis") {
+        expect(restored.regionCount).toBe(1);
+        expect(restored.regions[0]?.label).toBe("building");
+        expect(Object.isFrozen(restored.regions[0]?.bounds)).toBe(true);
+      }
     });
   });
 });

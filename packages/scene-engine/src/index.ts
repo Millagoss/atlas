@@ -38,3 +38,6 @@ export type {
   MultiLayerMeshOptions,
   MultiLayerMeshResult,
 } from "./builder.js";
+
+export type { SceneAnalyzer } from "./analysis.js";
+export { DefaultSceneAnalyzer, createSceneAnalyzer } from "./analysis.js";

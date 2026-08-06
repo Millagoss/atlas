@@ -55,10 +55,19 @@ describe("GeometryCache", () => {
     expect(cache.getStats().misses).toBe(1);
   });
 
-  it("marks geometry as cached", () => {
+  it("tracks geometry as cached", () => {
     const cache = new GeometryCache();
     const geo = { dispose: vi.fn(), userData: {} } as unknown as BufferGeometry;
     cache.set("key-b", geo);
+    expect(cache.isCached(geo)).toBe(true);
+  });
+
+  it("tracks geometry without requiring user data", () => {
+    const cache = new GeometryCache();
+    const geo = { dispose: vi.fn() } as unknown as BufferGeometry;
+
+    cache.set("key-without-user-data", geo);
+
     expect(cache.isCached(geo)).toBe(true);
   });
 

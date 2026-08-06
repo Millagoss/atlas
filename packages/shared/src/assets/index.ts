@@ -12,6 +12,11 @@ export type {
   SemanticAsset,
   SemanticMask,
   SemanticRegion,
+  NormalizedPoint2D,
+  NormalizedBounds2D,
+  RegionDepthStatistics,
+  AnalyzedSemanticRegion,
+  SceneAnalysisAsset,
   SpatialScene,
   SpatialSceneNode,
   SpatialSceneInitOptions,
@@ -19,6 +24,7 @@ export type {
   AssetInitOptions,
   DimensionedAssetInitOptions,
   SemanticAssetInitOptions,
+  SceneAnalysisAssetInitOptions,
 } from "./types.js";
 
 export {
@@ -26,6 +32,7 @@ export {
   createProcessedImageAsset,
   createDepthAsset,
   createSemanticAsset,
+  createSceneAnalysisAsset,
   createSpatialScene,
 } from "./factories.js";
 

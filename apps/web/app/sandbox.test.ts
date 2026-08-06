@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { sandboxReducer, initialState, type SandboxState, type LogEntry } from "./stores/sandbox";
-import { createSemanticAsset, type SemanticAsset } from "@atlas/shared";
+import {
+  createSceneAnalysisAsset,
+  createSemanticAsset,
+  type SceneAnalysisAsset,
+  type SemanticAsset,
+} from "@atlas/shared";
 import type { PerformanceDiagnostics } from "@atlas/viewer-engine";
 
 function log(message: string, level: LogEntry["level"] = "info"): LogEntry {
@@ -31,6 +36,33 @@ function makeSemanticAsset(): SemanticAsset {
   });
 }
 
+function makeSceneAnalysisAsset(
+  regions: SceneAnalysisAsset["regions"] = [
+    {
+      id: "sem-1:region:1:0",
+      classIndex: 1,
+      label: "sky",
+      componentIndex: 0,
+      pixelCount: 16,
+      coverage: 1,
+      confidence: 0.9,
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      centroid: { x: 0.5, y: 0.5 },
+      depth: { min: 0.2, max: 0.8, mean: 0.5 },
+    },
+  ],
+): SceneAnalysisAsset {
+  return createSceneAnalysisAsset({
+    mimeType: "application/json",
+    dimensions: { width: 4, height: 4 },
+    sourceImageId: "img-1",
+    sourceDepthId: "depth-1",
+    sourceSemanticId: "sem-1",
+    regions,
+    processingTime: 6,
+  });
+}
+
 const mockPerformance: PerformanceDiagnostics = {
   fps: 60,
   frameTimeMs: 16.7,
@@ -54,6 +86,7 @@ describe("sandbox state store", () => {
     expect(initialState.depthMap).toBeNull();
     expect(initialState.depthAsset).toBeNull();
     expect(initialState.semanticAsset).toBeNull();
+    expect(initialState.sceneAnalysisAsset).toBeNull();
     expect(initialState.spatialScene).toBeNull();
     expect(initialState.runtimeScene).toBeNull();
     expect(initialState.logs).toEqual([]);
@@ -93,6 +126,70 @@ describe("sandbox state store", () => {
     });
     const next = sandboxReducer(withAsset, { type: "SET_SEMANTIC_ASSET", payload: null });
     expect(next.semanticAsset).toBeNull();
+  });
+
+  it("SET_SCENE_ANALYSIS_ASSET updates sceneAnalysisAsset", () => {
+    const analysis = makeSceneAnalysisAsset();
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_ANALYSIS_ASSET",
+      payload: analysis,
+    });
+    expect(next.sceneAnalysisAsset).toBe(analysis);
+    expect(next.sceneAnalysisAsset?.regionCount).toBe(1);
+  });
+
+  it("SET_SCENE_ANALYSIS_ASSET accepts null (failure/reset)", () => {
+    const withAsset = sandboxReducer(initialState, {
+      type: "SET_SCENE_ANALYSIS_ASSET",
+      payload: makeSceneAnalysisAsset(),
+    });
+    const next = sandboxReducer(withAsset, { type: "SET_SCENE_ANALYSIS_ASSET", payload: null });
+    expect(next.sceneAnalysisAsset).toBeNull();
+  });
+
+  it("SET_SCENE_ANALYSIS_ASSET supports empty-region analysis", () => {
+    const analysis = makeSceneAnalysisAsset([]);
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_ANALYSIS_ASSET",
+      payload: analysis,
+    });
+    expect(next.sceneAnalysisAsset?.regionCount).toBe(0);
+    expect(next.sceneAnalysisAsset?.regions).toEqual([]);
+  });
+
+  it("SET_SCENE_ANALYSIS_ASSET supports populated multi-region analysis", () => {
+    const analysis = makeSceneAnalysisAsset([
+      {
+        id: "sem-1:region:0:0",
+        classIndex: 0,
+        label: "building",
+        componentIndex: 0,
+        pixelCount: 4,
+        coverage: 0.25,
+        confidence: 0.8,
+        bounds: { x: 0, y: 0, width: 0.5, height: 0.5 },
+        centroid: { x: 0.25, y: 0.25 },
+        depth: { min: 0.1, max: 0.3, mean: 0.2 },
+      },
+      {
+        id: "sem-1:region:1:0",
+        classIndex: 1,
+        label: "sky",
+        componentIndex: 0,
+        pixelCount: 12,
+        coverage: 0.75,
+        confidence: 0.9,
+        bounds: { x: 0.5, y: 0, width: 0.5, height: 1 },
+        centroid: { x: 0.75, y: 0.5 },
+        depth: { min: 0.5, max: 0.9, mean: 0.7 },
+      },
+    ]);
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_ANALYSIS_ASSET",
+      payload: analysis,
+    });
+    expect(next.sceneAnalysisAsset?.regionCount).toBe(2);
+    expect(next.sceneAnalysisAsset?.regions[1]?.label).toBe("sky");
   });
 
   it("APPEND_LOG adds structured entries in order", () => {

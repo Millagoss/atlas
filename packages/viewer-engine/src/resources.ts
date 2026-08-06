@@ -39,6 +39,7 @@ export interface CacheStats {
 
 export class GeometryCache {
   private readonly cache = new Map<string, BufferGeometry>();
+  private readonly cachedGeometries = new Set<BufferGeometry>();
   private hits = 0;
   private misses = 0;
   private readonly maxSize: number;
@@ -68,16 +69,19 @@ export class GeometryCache {
       if (oldest === undefined) break;
       const evicted = this.cache.get(oldest);
       this.cache.delete(oldest);
+      if (evicted && !Array.from(this.cache.values()).includes(evicted)) {
+        this.cachedGeometries.delete(evicted);
+      }
       evicted?.dispose();
       console.log(`${LOG_PREFIX} Resource disposal: geometry cache evicted ${oldest}`);
     }
 
-    geometry.userData["atlasCached"] = true;
     this.cache.set(key, geometry);
+    this.cachedGeometries.add(geometry);
   }
 
   isCached(geometry: BufferGeometry): boolean {
-    return geometry.userData["atlasCached"] === true;
+    return this.cachedGeometries.has(geometry);
   }
 
   invalidateScene(_sceneId: string): void {
@@ -90,6 +94,7 @@ export class GeometryCache {
       console.log(`${LOG_PREFIX} Resource disposal: geometry cache cleared ${key}`);
     }
     this.cache.clear();
+    this.cachedGeometries.clear();
   }
 
   getStats(): CacheStats {

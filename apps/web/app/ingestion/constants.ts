@@ -31,5 +31,8 @@ export const DEPTH_ASSET_CONTEXT_KEY = "depthAsset";
 /** Key under which the {@link SemanticAsset} produced by the semantics stage is stored. */
 export const SEMANTIC_ASSET_CONTEXT_KEY = "semanticAsset";
 
+/** Key under which the {@link SceneAnalysisAsset} produced by the analyze-scene stage is stored. */
+export const SCENE_ANALYSIS_CONTEXT_KEY = "sceneAnalysis";
+
 /** Key under which the {@link SpatialScene} produced by the scene stage is stored. */
 export const SPATIAL_SCENE_CONTEXT_KEY = "spatialScene";

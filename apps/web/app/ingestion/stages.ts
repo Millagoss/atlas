@@ -1,20 +1,19 @@
 // app/ingestion/stages — Pipeline stages wiring the spatial transformation chain.
 //
-//   ImageAsset → DepthAsset → SpatialScene
+//   ImageAsset → DepthAsset → SemanticAsset → SceneAnalysisAsset → SpatialScene
 //
-// C05 replaces the C04 placeholder stages with real transformations that
-// delegate to a {@link DepthProvider} and a {@link SpatialSceneBuilder}. The
-// stages are closures over those dependencies so the pipeline stays pure and
-// testable: the stages only read/write assets through the pipeline context.
+// Stages are closures over injectable dependencies so the pipeline stays pure
+// and testable: they only read/write assets through the pipeline context.
 
 import { Pipeline, type PipelineStage } from "@atlas/pipeline";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SpatialSceneBuilder } from "@atlas/scene-engine";
-import type { DepthAsset, ImageAsset } from "@atlas/shared";
+import type { SceneAnalyzer, SpatialSceneBuilder } from "@atlas/scene-engine";
+import type { DepthAsset, ImageAsset, SemanticAsset } from "@atlas/shared";
 
 import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
+  SCENE_ANALYSIS_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
@@ -52,10 +51,6 @@ export function createGenerateDepthStage(provider: DepthProvider): PipelineStage
  * Create the semantic-generation stage. Reads the {@link ImageAsset} from the
  * context, calls the {@link SegmentationProvider}, and stores the resulting
  * {@link SemanticAsset} under {@link SEMANTIC_ASSET_CONTEXT_KEY}.
- *
- * This stage is intentionally decoupled from {@link createBuildSpatialSceneStage}:
- * per the P3.1 constraints, scene generation is NOT modified to consume
- * semantics. The asset is produced and stored as a first-class output only.
  */
 export function createGenerateSemanticsStage(provider: SegmentationProvider): PipelineStage {
   return {
@@ -65,6 +60,27 @@ export function createGenerateSemanticsStage(provider: SegmentationProvider): Pi
       if (image) {
         const semantic = await provider.segment(image);
         ctx.set(SEMANTIC_ASSET_CONTEXT_KEY, semantic);
+      }
+      return ctx;
+    },
+  };
+}
+
+/**
+ * Create the scene-analysis stage. Reads image, depth, and semantic assets,
+ * calls {@link SceneAnalyzer.analyze} once, and stores the result under
+ * {@link SCENE_ANALYSIS_CONTEXT_KEY}.
+ */
+export function createAnalyzeSceneStage(analyzer: SceneAnalyzer): PipelineStage {
+  return {
+    name: "analyze-scene",
+    execute: async (ctx) => {
+      const image = ctx.get<ImageAsset>(IMAGE_ASSET_CONTEXT_KEY);
+      const depth = ctx.get<DepthAsset>(DEPTH_ASSET_CONTEXT_KEY);
+      const semantic = ctx.get<SemanticAsset>(SEMANTIC_ASSET_CONTEXT_KEY);
+      if (image && depth && semantic) {
+        const analysis = await analyzer.analyze(image, depth, semantic);
+        ctx.set(SCENE_ANALYSIS_CONTEXT_KEY, analysis);
       }
       return ctx;
     },
@@ -98,14 +114,15 @@ export function createBuildSpatialSceneStage(builder: SpatialSceneBuilder): Pipe
 export interface IngestionPipelineDeps {
   readonly depthProvider: DepthProvider;
   readonly segmentationProvider: SegmentationProvider;
+  readonly sceneAnalyzer: SceneAnalyzer;
   readonly sceneBuilder: SpatialSceneBuilder;
 }
 
 /**
- * Build the ingestion pipeline with real depth + semantics + scene stages,
- * registered in the canonical Atlas transformation order:
+ * Build the ingestion pipeline with real depth + semantics + analysis + scene
+ * stages, registered in the canonical Atlas transformation order:
  *
- *   ingest-image → generate-depth → generate-semantics → build-spatial-scene
+ *   ingest-image → generate-depth → generate-semantics → analyze-scene → build-spatial-scene
  */
 export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
   return new Pipeline({
@@ -113,6 +130,7 @@ export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
       ingestImageStage,
       createGenerateDepthStage(deps.depthProvider),
       createGenerateSemanticsStage(deps.segmentationProvider),
+      createAnalyzeSceneStage(deps.sceneAnalyzer),
       createBuildSpatialSceneStage(deps.sceneBuilder),
     ],
   });

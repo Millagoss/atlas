@@ -15,7 +15,8 @@
  * `"runtime-scene"`, `"mesh"`, and `"texture"`. Those asset models are
  * intentionally NOT implemented yet.
  */
-export type AssetType = "image" | "processed-image" | "depth" | "semantic" | "spatial-scene";
+export type AssetType =
+  "image" | "processed-image" | "depth" | "semantic" | "scene-analysis" | "spatial-scene";
 
 /**
  * Free-form metadata record. This is the extension point pipeline stages use to
@@ -147,6 +148,83 @@ export interface SemanticAsset extends Asset {
   readonly processingTime: number;
 }
 
+/** Normalized image-space point with coordinates in [0, 1]. */
+export interface NormalizedPoint2D {
+  /** Horizontal position, 0 at image left to 1 at image right. */
+  readonly x: number;
+  /** Vertical position, 0 at image top to 1 at image bottom. */
+  readonly y: number;
+}
+
+/** Normalized image-space axis-aligned bounds. */
+export interface NormalizedBounds2D extends NormalizedPoint2D {
+  /** Width as a fraction of image width (0–1). */
+  readonly width: number;
+  /** Height as a fraction of image height (0–1). */
+  readonly height: number;
+}
+
+/** Aggregate normalized-depth statistics for one connected semantic region. */
+export interface RegionDepthStatistics {
+  /** Minimum normalized depth in the region (0–1). */
+  readonly min: number;
+  /** Maximum normalized depth in the region (0–1). */
+  readonly max: number;
+  /** Mean normalized depth in the region (0–1). */
+  readonly mean: number;
+}
+
+/**
+ * A connected component of equal-class pixels derived from a {@link SemanticAsset}.
+ *
+ * Unlike {@link SemanticRegion} (class-level aggregates), this is one spatially
+ * contiguous blob. Identifiers are deterministic within a semantic asset.
+ */
+export interface AnalyzedSemanticRegion {
+  /** Deterministic id: `${sourceSemanticId}:region:${classIndex}:${componentIndex}`. */
+  readonly id: string;
+  /** Index into the source semantic asset's `classes` array. */
+  readonly classIndex: number;
+  /** Human-readable class label. */
+  readonly label: string;
+  /** Zero-based discovery order within this class (row-major). */
+  readonly componentIndex: number;
+  /** Number of pixels in this connected component. */
+  readonly pixelCount: number;
+  /** Fraction of the source image covered by this region (0–1). */
+  readonly coverage: number;
+  /** Inherited semantic confidence for this class (0–1). */
+  readonly confidence: number;
+  /** Normalized axis-aligned bounds of the region. */
+  readonly bounds: NormalizedBounds2D;
+  /** Normalized centroid of the region. */
+  readonly centroid: NormalizedPoint2D;
+  /** Normalized depth statistics fused from the depth asset. */
+  readonly depth: RegionDepthStatistics;
+}
+
+/**
+ * Connected-region scene analysis produced from image + depth + semantic
+ * assets. Evidence for later scene-object assembly; not a scene graph.
+ */
+export interface SceneAnalysisAsset extends Asset {
+  readonly type: "scene-analysis";
+  /** Dimensions matching the source image / semantic / depth maps. */
+  readonly dimensions: Dimensions;
+  /** Id of the source image. */
+  readonly sourceImageId: string;
+  /** Id of the source depth asset. */
+  readonly sourceDepthId: string;
+  /** Id of the source semantic asset. */
+  readonly sourceSemanticId: string;
+  /** Connected semantic regions, sorted by classIndex then componentIndex. */
+  readonly regions: readonly AnalyzedSemanticRegion[];
+  /** Number of regions (must equal `regions.length`). */
+  readonly regionCount: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
 /** A single node in a {@link SpatialScene} scene graph. */
 export interface SpatialSceneNode {
   /** Stable node identifier (UUID). */
@@ -179,7 +257,8 @@ export interface SpatialScene extends Asset {
  * inputs/outputs should prefer this union (or a specific member) so the
  * compiler tracks the full set of supported assets.
  */
-export type AnyAsset = ImageAsset | ProcessedImageAsset | DepthAsset | SemanticAsset | SpatialScene;
+export type AnyAsset =
+  ImageAsset | ProcessedImageAsset | DepthAsset | SemanticAsset | SceneAnalysisAsset | SpatialScene;
 
 /**
  * Shared input options for asset factories. `id` and `createdAt` default to a
@@ -214,6 +293,20 @@ export interface SemanticAssetInitOptions extends DimensionedAssetInitOptions {
   readonly masks: SemanticMask;
   /** Overall confidence of the segmentation (0–1). */
   readonly confidence: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
+/** Input options for {@link SceneAnalysisAsset}. */
+export interface SceneAnalysisAssetInitOptions extends DimensionedAssetInitOptions {
+  /** Id of the source image. */
+  readonly sourceImageId: string;
+  /** Id of the source depth asset. */
+  readonly sourceDepthId: string;
+  /** Id of the source semantic asset. */
+  readonly sourceSemanticId: string;
+  /** Connected semantic regions. */
+  readonly regions: readonly AnalyzedSemanticRegion[];
   /** Wall-clock processing time in milliseconds. */
   readonly processingTime: number;
 }

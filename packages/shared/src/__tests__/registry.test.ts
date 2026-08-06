@@ -4,6 +4,7 @@ import {
   createImageAsset,
   createDepthAsset,
   createSemanticAsset,
+  createSceneAnalysisAsset,
   type AnyAsset,
 } from "../index.js";
 
@@ -157,6 +158,38 @@ describe("AssetRegistry", () => {
     expect(registry.get(semantic.id)).toBe(semantic);
     expect(registry.getByType("semantic")).toEqual([semantic]);
     expect(registry.getByType("semantic")[0]?.type).toBe("semantic");
+  });
+
+  it("registers and queries SceneAnalysisAsset exactly like other asset types", () => {
+    const registry = new AssetRegistry();
+    const analysis = registry.register(
+      createSceneAnalysisAsset({
+        mimeType: "application/json",
+        dimensions: DIMS,
+        sourceImageId: "img-1",
+        sourceDepthId: "depth-1",
+        sourceSemanticId: "sem-1",
+        regions: [
+          {
+            id: "sem-1:region:0:0",
+            classIndex: 0,
+            label: "building",
+            componentIndex: 0,
+            pixelCount: 10,
+            coverage: 0.1,
+            confidence: 0.9,
+            bounds: { x: 0, y: 0, width: 0.5, height: 0.5 },
+            centroid: { x: 0.25, y: 0.25 },
+            depth: { min: 0.2, max: 0.6, mean: 0.4 },
+          },
+        ],
+        processingTime: 5,
+      }),
+    );
+
+    expect(registry.has(analysis.id)).toBe(true);
+    expect(registry.getByType("scene-analysis")).toEqual([analysis]);
+    expect(registry.getByType("scene-analysis")[0]?.type).toBe("scene-analysis");
   });
 
   it("returns a fresh snapshot array on each call", () => {
