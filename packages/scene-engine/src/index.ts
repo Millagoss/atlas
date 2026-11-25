@@ -44,9 +44,19 @@ export type {
 export type { SceneAnalyzer } from "./analysis.js";
 export { DefaultSceneAnalyzer, createSceneAnalyzer } from "./analysis.js";
 
-export type { SceneObjectAssembler } from "./objects.js";
+export type { SceneObjectAssembler, ObjectGroupingOptions } from "./objects.js";
 export {
   categorizeSemanticLabel,
   DefaultSceneObjectAssembler,
   createSceneObjectAssembler,
+  GroupedSceneObjectAssembler,
+  createGroupedSceneObjectAssembler,
 } from "./objects.js";
+
+export type { NormalizedBounds, SceneObjectQuery, SceneObjectSource } from "./queries.js";
+export {
+  querySceneObjects,
+  findObjectsByCategory,
+  findObjectsAtPoint,
+  findNearestObject,
+} from "./queries.js";

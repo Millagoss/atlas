@@ -10,6 +10,8 @@ import {
   categorizeSemanticLabel,
   DefaultSceneObjectAssembler,
   createSceneObjectAssembler,
+  GroupedSceneObjectAssembler,
+  createGroupedSceneObjectAssembler,
 } from "../index.js";
 
 const DIMS: Dimensions = { width: 640, height: 480 };
@@ -240,5 +242,75 @@ describe("SceneObjectAssembler", () => {
     expect(collection.objects[0]?.bounds).not.toBe(SAMPLE_REGION_1.bounds);
     expect(collection.objects[0]?.centroid).not.toBe(SAMPLE_REGION_1.centroid);
     expect(collection.objects[0]?.depth).not.toBe(SAMPLE_REGION_1.depth);
+  });
+});
+
+describe("GroupedSceneObjectAssembler (P3.7)", () => {
+  it("groups adjacent same-category regions with compatible depth into a single SceneObject", async () => {
+    const assembler = createGroupedSceneObjectAssembler({ maxGap: 0.05, maxDepthDelta: 0.2 });
+    // SAMPLE_REGION_2 (tree, x:[0.5..0.7], meanDepth:0.35) and SAMPLE_REGION_3 (trees, x:[0.7..0.9], meanDepth:0.5)
+    // share category "vegetation", touch at x=0.7, and |0.35 - 0.5| = 0.15 <= 0.2
+    const analysis = makeAnalysis([SAMPLE_REGION_1, SAMPLE_REGION_2, SAMPLE_REGION_3]);
+
+    const collection = await assembler.assemble(analysis);
+
+    expect(collection.objectCount).toBe(2);
+    const [building, vegetation] = collection.objects;
+    expect(building).toBeDefined();
+    expect(vegetation).toBeDefined();
+    if (!building || !vegetation) return;
+
+    expect(building.category).toBe("structure");
+    expect(building.regionIds).toEqual([SAMPLE_REGION_1.id]);
+
+    expect(vegetation.category).toBe("vegetation");
+    expect(vegetation.label).toBe("tree"); // highest coverage (0.15 > 0.10)
+    expect(vegetation.regionIds).toEqual([SAMPLE_REGION_2.id, SAMPLE_REGION_3.id]);
+    expect(vegetation.bounds.x).toBeCloseTo(0.5);
+    expect(vegetation.bounds.y).toBeCloseTo(0.2);
+    expect(vegetation.bounds.width).toBeCloseTo(0.4);
+    expect(vegetation.bounds.height).toBeCloseTo(0.6);
+    expect(vegetation.depth.min).toBeCloseTo(0.2);
+    expect(vegetation.depth.max).toBeCloseTo(0.7);
+    expect(vegetation.coverage).toBeCloseTo(0.25);
+  });
+
+  it("does not group regions when depth delta exceeds maxDepthDelta", async () => {
+    const assembler = new GroupedSceneObjectAssembler({ maxGap: 0.1, maxDepthDelta: 0.05 });
+    const analysis = makeAnalysis([SAMPLE_REGION_2, SAMPLE_REGION_3]);
+
+    const collection = await assembler.assemble(analysis);
+
+    expect(collection.objectCount).toBe(2);
+    expect(collection.objects[0]?.regionIds).toEqual([SAMPLE_REGION_2.id]);
+    expect(collection.objects[1]?.regionIds).toEqual([SAMPLE_REGION_3.id]);
+  });
+
+  it("does not group regions when spatial gap exceeds maxGap", async () => {
+    const farRegion: AnalyzedSemanticRegion = {
+      ...SAMPLE_REGION_3,
+      id: "sem-1:region:1:2",
+      bounds: { x: 0.85, y: 0.2, width: 0.1, height: 0.2 },
+    };
+    const assembler = createGroupedSceneObjectAssembler({ maxGap: 0.05, maxDepthDelta: 0.5 });
+    const analysis = makeAnalysis([SAMPLE_REGION_2, farRegion]);
+
+    const collection = await assembler.assemble(analysis);
+
+    expect(collection.objectCount).toBe(2);
+  });
+
+  it("respects matchMode='label' when grouping", async () => {
+    const assembler = createGroupedSceneObjectAssembler({
+      maxGap: 0.05,
+      maxDepthDelta: 0.2,
+      matchMode: "label",
+    });
+    // SAMPLE_REGION_2 has label "tree", SAMPLE_REGION_3 has label "trees"
+    const analysis = makeAnalysis([SAMPLE_REGION_2, SAMPLE_REGION_3]);
+
+    const collection = await assembler.assemble(analysis);
+
+    expect(collection.objectCount).toBe(2);
   });
 });
