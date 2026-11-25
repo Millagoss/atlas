@@ -67,6 +67,22 @@ export function SpatialScenePanel() {
               <span className="text-muted-foreground">Scene Root</span>
               <span className="font-mono text-foreground">{spatialScene.root.name}</span>
             </div>
+            {Boolean(spatialScene.metadata["hasSemanticSceneGraph"]) && (
+              <>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Semantic Objects</span>
+                  <span className="font-mono text-foreground">
+                    {displayValue(spatialScene.metadata["semanticObjectCount"])}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Semantic Categories</span>
+                  <span className="font-mono text-foreground">
+                    {displayValue(spatialScene.metadata["semanticCategoryCount"])}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">No scene generated yet</p>

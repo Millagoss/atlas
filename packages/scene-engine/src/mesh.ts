@@ -33,7 +33,7 @@ export interface AdaptiveMeshOptions {
   readonly verticalScale?: number;
 }
 
-const DEFAULT_VERTICAL_SCALE = 0.35;
+export const DEFAULT_VERTICAL_SCALE = 0.65;
 
 /** Select the maximum segment count for the longest image dimension. */
 export function selectMaxMeshSegments(maxImageDim: number): number {
@@ -319,7 +319,7 @@ export function generateLayerMesh(
   zOffset: number,
 ): LayerGeometryData | null {
   const { dimensions, normalizedDepth } = options;
-  const verticalScale = options.verticalScale ?? 0.35;
+  const verticalScale = options.verticalScale ?? DEFAULT_VERTICAL_SCALE;
   const { width, height } = dimensions;
   const resolution = computeMeshResolution(dimensions);
   const { segmentsX, segmentsY } = resolution;
@@ -404,7 +404,7 @@ export function generateLayerMesh(
   };
 }
 
-const DEFAULT_LAYER_SPACING = 0.02;
+export const DEFAULT_LAYER_SPACING = 0.06;
 
 /** Generate multi-layer meshes from a normalized depth map. */
 export function generateMultiLayerMesh(options: MultiLayerMeshOptions): MultiLayerMeshResult {

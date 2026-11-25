@@ -20,9 +20,9 @@ export interface FramingParams {
   readonly theta: number;
 }
 
-/** Default inspection angles: slightly above and to the right of center. */
-export const DEFAULT_FRAMING_PHI = 55 * DEG2RAD;
-export const DEFAULT_FRAMING_THETA = 25 * DEG2RAD;
+/** Default inspection angles: classic isometric 3/4 perspective with clear depth silhouette. */
+export const DEFAULT_FRAMING_PHI = 65 * DEG2RAD;
+export const DEFAULT_FRAMING_THETA = 38 * DEG2RAD;
 
 export const FRAMING_PADDING = 1.25;
 

@@ -28,19 +28,23 @@ Future features should build upon a common semantic model instead of raw depth m
 
 # Current Pipeline
 
-Image
+Image (`ingest-image`)
 
 ↓
 
-Depth Estimation
+Depth Estimation (`generate-depth`) & Semantic Segmentation (`generate-semantics`)
 
 ↓
 
-Depth Asset
+Scene Analysis (`analyze-scene`)
 
 ↓
 
-Spatial Scene
+Scene Object Assembly (`assemble-scene-objects`)
+
+↓
+
+Spatial Scene (`build-spatial-scene`)
 
 ↓
 

@@ -2,8 +2,11 @@ import { describe, it, expect } from "vitest";
 import { sandboxReducer, initialState, type SandboxState, type LogEntry } from "./stores/sandbox";
 import {
   createSceneAnalysisAsset,
+  createSceneObjectCollectionAsset,
   createSemanticAsset,
+  createSpatialScene,
   type SceneAnalysisAsset,
+  type SceneObjectCollectionAsset,
   type SemanticAsset,
 } from "@atlas/shared";
 import type { PerformanceDiagnostics } from "@atlas/viewer-engine";
@@ -63,6 +66,33 @@ function makeSceneAnalysisAsset(
   });
 }
 
+function makeSceneObjectsAsset(
+  objects: SceneObjectCollectionAsset["objects"] = [
+    {
+      id: "analysis-1:object:1:0",
+      category: "sky",
+      label: "sky",
+      regionIds: ["sem-1:region:1:0"],
+      confidence: 0.9,
+      coverage: 1,
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      centroid: { x: 0.5, y: 0.5 },
+      depth: { min: 0.2, max: 0.8, mean: 0.5 },
+    },
+  ],
+): SceneObjectCollectionAsset {
+  return createSceneObjectCollectionAsset({
+    mimeType: "application/json",
+    dimensions: { width: 4, height: 4 },
+    sourceImageId: "img-1",
+    sourceDepthId: "depth-1",
+    sourceSemanticId: "sem-1",
+    sourceAnalysisId: "analysis-1",
+    objects,
+    processingTime: 4,
+  });
+}
+
 const mockPerformance: PerformanceDiagnostics = {
   fps: 60,
   frameTimeMs: 16.7,
@@ -87,6 +117,7 @@ describe("sandbox state store", () => {
     expect(initialState.depthAsset).toBeNull();
     expect(initialState.semanticAsset).toBeNull();
     expect(initialState.sceneAnalysisAsset).toBeNull();
+    expect(initialState.sceneObjectsAsset).toBeNull();
     expect(initialState.spatialScene).toBeNull();
     expect(initialState.runtimeScene).toBeNull();
     expect(initialState.logs).toEqual([]);
@@ -192,6 +223,97 @@ describe("sandbox state store", () => {
     expect(next.sceneAnalysisAsset?.regions[1]?.label).toBe("sky");
   });
 
+  it("SET_SCENE_OBJECTS_ASSET updates sceneObjectsAsset", () => {
+    const collection = makeSceneObjectsAsset();
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_OBJECTS_ASSET",
+      payload: collection,
+    });
+    expect(next.sceneObjectsAsset).toBe(collection);
+    expect(next.sceneObjectsAsset?.objectCount).toBe(1);
+  });
+
+  it("SET_SCENE_OBJECTS_ASSET accepts null (failure/reset)", () => {
+    const withAsset = sandboxReducer(initialState, {
+      type: "SET_SCENE_OBJECTS_ASSET",
+      payload: makeSceneObjectsAsset(),
+    });
+    const next = sandboxReducer(withAsset, { type: "SET_SCENE_OBJECTS_ASSET", payload: null });
+    expect(next.sceneObjectsAsset).toBeNull();
+  });
+
+  it("SET_SCENE_OBJECTS_ASSET supports empty-object collection", () => {
+    const collection = makeSceneObjectsAsset([]);
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_OBJECTS_ASSET",
+      payload: collection,
+    });
+    expect(next.sceneObjectsAsset?.objectCount).toBe(0);
+    expect(next.sceneObjectsAsset?.objects).toEqual([]);
+  });
+
+  it("SET_SCENE_OBJECTS_ASSET supports populated multi-object collection", () => {
+    const collection = makeSceneObjectsAsset([
+      {
+        id: "analysis-1:object:0:0",
+        category: "structure",
+        label: "building",
+        regionIds: ["sem-1:region:0:0"],
+        confidence: 0.85,
+        coverage: 0.3,
+        bounds: { x: 0, y: 0, width: 0.5, height: 0.5 },
+        centroid: { x: 0.25, y: 0.25 },
+        depth: { min: 0.1, max: 0.3, mean: 0.2 },
+      },
+      {
+        id: "analysis-1:object:1:0",
+        category: "sky",
+        label: "sky",
+        regionIds: ["sem-1:region:1:0"],
+        confidence: 0.95,
+        coverage: 0.7,
+        bounds: { x: 0.5, y: 0, width: 0.5, height: 1 },
+        centroid: { x: 0.75, y: 0.5 },
+        depth: { min: 0.5, max: 0.9, mean: 0.7 },
+      },
+    ]);
+    const next = sandboxReducer(initialState, {
+      type: "SET_SCENE_OBJECTS_ASSET",
+      payload: collection,
+    });
+    expect(next.sceneObjectsAsset?.objectCount).toBe(2);
+    expect(next.sceneObjectsAsset?.objects[0]?.category).toBe("structure");
+    expect(next.sceneObjectsAsset?.objects[1]?.category).toBe("sky");
+  });
+
+  it("SET_SPATIAL_SCENE stores scene with semantic scene graph", () => {
+    const scene = createSpatialScene({
+      mimeType: "application/json",
+      dimensions: { width: 4, height: 4 },
+      root: {
+        id: "root-1",
+        name: "root",
+        kind: "root",
+        children: [
+          { id: "mesh-1", name: "depth-field", kind: "mesh", children: [] },
+          { id: "cat-1", name: "structure", kind: "category", category: "structure", children: [] },
+        ],
+      },
+      metadata: {
+        hasSemanticSceneGraph: true,
+        semanticObjectCount: 1,
+        semanticCategoryCount: 1,
+      },
+    });
+    const next = sandboxReducer(initialState, {
+      type: "SET_SPATIAL_SCENE",
+      payload: scene,
+    });
+    expect(next.spatialScene).toBe(scene);
+    expect(next.spatialScene?.metadata["hasSemanticSceneGraph"]).toBe(true);
+    expect(next.spatialScene?.metadata["semanticCategoryCount"]).toBe(1);
+  });
+
   it("APPEND_LOG adds structured entries in order", () => {
     let state = sandboxReducer(initialState, {
       type: "APPEND_LOG",
@@ -235,6 +357,8 @@ describe("sandbox state store", () => {
     const dirty: SandboxState = {
       ...initialState,
       originalImage: "img.png",
+      sceneAnalysisAsset: makeSceneAnalysisAsset(),
+      sceneObjectsAsset: makeSceneObjectsAsset(),
       logs: [log("entry")],
       currentAsset: null,
       assetId: "abc",
@@ -346,6 +470,39 @@ describe("sandbox state store", () => {
     });
     const next = sandboxReducer(withDiag, { type: "SET_VIEWER_DIAGNOSTICS", payload: null });
     expect(next.viewerDiagnostics).toBeNull();
+  });
+
+  it("SELECT_OBJECT updates selectedObjectId and allows deselecting", () => {
+    expect(initialState.selectedObjectId).toBeNull();
+
+    const selected = sandboxReducer(initialState, {
+      type: "SELECT_OBJECT",
+      payload: "analysis-1:object:1:0",
+    });
+    expect(selected.selectedObjectId).toBe("analysis-1:object:1:0");
+
+    const changed = sandboxReducer(selected, {
+      type: "SELECT_OBJECT",
+      payload: "analysis-1:object:2:0",
+    });
+    expect(changed.selectedObjectId).toBe("analysis-1:object:2:0");
+
+    const deselected = sandboxReducer(changed, {
+      type: "SELECT_OBJECT",
+      payload: null,
+    });
+    expect(deselected.selectedObjectId).toBeNull();
+  });
+
+  it("RESET clears selectedObjectId back to null", () => {
+    const selected = sandboxReducer(initialState, {
+      type: "SELECT_OBJECT",
+      payload: "analysis-1:object:1:0",
+    });
+    expect(selected.selectedObjectId).toBe("analysis-1:object:1:0");
+
+    const reset = sandboxReducer(selected, { type: "RESET" });
+    expect(reset.selectedObjectId).toBeNull();
   });
 
   it("unknown action returns state unchanged", () => {

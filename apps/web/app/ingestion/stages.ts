@@ -1,19 +1,26 @@
 // app/ingestion/stages — Pipeline stages wiring the spatial transformation chain.
 //
-//   ImageAsset → DepthAsset → SemanticAsset → SceneAnalysisAsset → SpatialScene
+//   ImageAsset → DepthAsset → SemanticAsset → SceneAnalysisAsset → SceneObjectCollectionAsset → SpatialScene
 //
 // Stages are closures over injectable dependencies so the pipeline stays pure
 // and testable: they only read/write assets through the pipeline context.
 
 import { Pipeline, type PipelineStage } from "@atlas/pipeline";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SceneAnalyzer, SpatialSceneBuilder } from "@atlas/scene-engine";
-import type { DepthAsset, ImageAsset, SemanticAsset } from "@atlas/shared";
+import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
+import type {
+  DepthAsset,
+  ImageAsset,
+  SceneAnalysisAsset,
+  SceneObjectCollectionAsset,
+  SemanticAsset,
+} from "@atlas/shared";
 
 import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
   SCENE_ANALYSIS_CONTEXT_KEY,
+  SCENE_OBJECTS_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
@@ -88,6 +95,26 @@ export function createAnalyzeSceneStage(analyzer: SceneAnalyzer): PipelineStage 
 }
 
 /**
+ * Create the scene-object assembly stage. Reads {@link SceneAnalysisAsset} from
+ * the context, calls {@link SceneObjectAssembler.assemble} once, and stores
+ * the resulting {@link SceneObjectCollectionAsset} under
+ * {@link SCENE_OBJECTS_CONTEXT_KEY}.
+ */
+export function createAssembleSceneObjectsStage(assembler: SceneObjectAssembler): PipelineStage {
+  return {
+    name: "assemble-scene-objects",
+    execute: async (ctx) => {
+      const analysis = ctx.get<SceneAnalysisAsset>(SCENE_ANALYSIS_CONTEXT_KEY);
+      if (analysis) {
+        const objects = await assembler.assemble(analysis);
+        ctx.set(SCENE_OBJECTS_CONTEXT_KEY, objects);
+      }
+      return ctx;
+    },
+  };
+}
+
+/**
  * Create the spatial-scene builder stage. Reads the {@link ImageAsset} and
  * {@link DepthAsset} from the context, calls the {@link SpatialSceneBuilder},
  * and stores the resulting {@link SpatialScene} under
@@ -99,8 +126,9 @@ export function createBuildSpatialSceneStage(builder: SpatialSceneBuilder): Pipe
     execute: async (ctx) => {
       const image = ctx.get<ImageAsset>(IMAGE_ASSET_CONTEXT_KEY);
       const depth = ctx.get<DepthAsset>(DEPTH_ASSET_CONTEXT_KEY);
+      const sceneObjects = ctx.get<SceneObjectCollectionAsset>(SCENE_OBJECTS_CONTEXT_KEY);
       if (image && depth) {
-        const scene = await builder.build(image, depth);
+        const scene = await builder.build(image, depth, sceneObjects);
         ctx.set(SPATIAL_SCENE_CONTEXT_KEY, scene);
       }
       return ctx;
@@ -115,14 +143,15 @@ export interface IngestionPipelineDeps {
   readonly depthProvider: DepthProvider;
   readonly segmentationProvider: SegmentationProvider;
   readonly sceneAnalyzer: SceneAnalyzer;
+  readonly sceneObjectAssembler: SceneObjectAssembler;
   readonly sceneBuilder: SpatialSceneBuilder;
 }
 
 /**
  * Build the ingestion pipeline with real depth + semantics + analysis + scene
- * stages, registered in the canonical Atlas transformation order:
+ * objects + scene stages, registered in the canonical Atlas transformation order:
  *
- *   ingest-image → generate-depth → generate-semantics → analyze-scene → build-spatial-scene
+ *   ingest-image → generate-depth → generate-semantics → analyze-scene → assemble-scene-objects → build-spatial-scene
  */
 export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
   return new Pipeline({
@@ -131,6 +160,7 @@ export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
       createGenerateDepthStage(deps.depthProvider),
       createGenerateSemanticsStage(deps.segmentationProvider),
       createAnalyzeSceneStage(deps.sceneAnalyzer),
+      createAssembleSceneObjectsStage(deps.sceneObjectAssembler),
       createBuildSpatialSceneStage(deps.sceneBuilder),
     ],
   });

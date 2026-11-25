@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const sceneChildren: unknown[] = [];
+let mockRaycastHits: unknown[] = [];
 
 function resetState() {
   sceneChildren.length = 0;
+  mockRaycastHits = [];
 }
 
 function mkEventTarget(): Record<string, unknown> {
@@ -53,6 +55,7 @@ function makeMockGroup(): Record<string, unknown> {
     children,
     name: "",
     userData: {},
+    scale: { x: 1, y: 1, z: 1, set: vi.fn() },
     traverse: vi.fn(),
   };
 }
@@ -113,6 +116,7 @@ vi.mock("three", () => {
   }));
 
   const MockMesh = vi.fn().mockImplementation(() => ({
+    isMesh: true,
     geometry: { dispose: mkDispose() },
     material: { dispose: mkDispose() },
     position: Object.assign(makeVec3Like(), { z: 0 }),
@@ -219,6 +223,7 @@ vi.mock("three", () => {
     Float32BufferAttribute: vi.fn(),
     BoxGeometry: vi.fn().mockImplementation(() => ({ dispose: vi.fn() })),
     MeshStandardMaterial: vi.fn().mockImplementation(() => ({
+      userData: {},
       dispose: vi.fn(),
     })),
     Color: vi.fn(),
@@ -233,8 +238,19 @@ vi.mock("three", () => {
       degToRad: (deg: number) => (deg * Math.PI) / 180,
     },
     AxesHelper: vi.fn(),
-    LineBasicMaterial: vi.fn(),
-    LineSegments: vi.fn(),
+    LineBasicMaterial: vi.fn().mockImplementation(() => ({
+      dispose: vi.fn(),
+    })),
+    LineSegments: vi.fn().mockImplementation((geometry: unknown, material: unknown) => ({
+      name: "",
+      renderOrder: 0,
+      geometry: (geometry as { dispose?: () => void } | undefined) ?? { dispose: vi.fn() },
+      material: (material as { dispose?: () => void } | undefined) ?? { dispose: vi.fn() },
+    })),
+    Raycaster: vi.fn().mockImplementation(() => ({
+      setFromCamera: vi.fn(),
+      intersectObjects: vi.fn(() => mockRaycastHits),
+    })),
   };
 });
 
@@ -736,5 +752,350 @@ describe("Viewer", () => {
 
     viewer.dispose();
     logSpy.mockRestore();
+  });
+
+  it("builds Three.js scene graph with semantic hierarchy and attaches userData without fallback BoxGeometry", async () => {
+    const { Viewer } = await import("../viewer.js");
+    const { BoxGeometry } = await import("three");
+    const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+    const viewer = new Viewer({ canvas });
+    viewer.initialize();
+
+    (BoxGeometry as unknown as ReturnType<typeof vi.fn>).mockClear();
+
+    const semanticScene = makeScene({
+      root: makeSceneNode({
+        id: "root-1",
+        name: "root",
+        kind: "root",
+        children: [
+          makeSceneNode({ id: "ip-1", name: "image-plane", kind: "mesh" }),
+          makeSceneNode({ id: "df-1", name: "depth-field", kind: "mesh" }),
+          makeSceneNode({
+            id: "cat-structure",
+            name: "structure",
+            kind: "category",
+            category: "structure",
+            children: [
+              makeSceneNode({
+                id: "obj-building",
+                name: "building",
+                kind: "object",
+                category: "structure",
+                objectId: "analysis-001:object:0:0",
+                label: "building",
+                children: [],
+              }),
+            ],
+          }),
+        ],
+      }),
+    });
+
+    viewer.loadScene(semanticScene);
+
+    // BoxGeometry should NOT be called for semantic nodes (category or object)
+    expect(BoxGeometry).not.toHaveBeenCalled();
+
+    viewer.dispose();
+  });
+
+  describe("Interactive Object Selection & Spatial Picking", () => {
+    it("createBoundingBoxLineGeometry constructs 12-edge wireframe geometry", async () => {
+      const { createBoundingBoxLineGeometry } = await import("../viewer.js");
+      const { Float32BufferAttribute } = await import("three");
+      (Float32BufferAttribute as unknown as ReturnType<typeof vi.fn>).mockClear();
+
+      const geo = createBoundingBoxLineGeometry(-0.5, -0.5, -0.2, 0.5, 0.5, 0.2);
+      expect(geo).toBeDefined();
+      expect(Float32BufferAttribute).toHaveBeenCalledWith(expect.any(Float32Array), 3);
+      const passedArray = (Float32BufferAttribute as unknown as ReturnType<typeof vi.fn>).mock
+        .calls[0]?.[0] as Float32Array;
+      expect(passedArray.length).toBe(72); // 12 edges * 2 vertices * 3 coords = 72
+    });
+
+    it("findSceneObjectAtNormalizedPoint resolves scene object and handles overlapping bounds by coverage", async () => {
+      const { findSceneObjectAtNormalizedPoint } = await import("../viewer.js");
+
+      const scene = makeScene({
+        root: makeSceneNode({
+          id: "root-1",
+          name: "root",
+          kind: "root",
+          children: [
+            makeSceneNode({
+              id: "cat-furniture",
+              kind: "category",
+              children: [
+                makeSceneNode({
+                  id: "obj-sofa",
+                  kind: "object",
+                  objectId: "analysis:sofa:1",
+                  bounds: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }, // Large area: 0.64, coverage 0.64
+                  centroid: { x: 0.5, y: 0.5 },
+                  coverage: 0.64,
+                }),
+                makeSceneNode({
+                  id: "obj-cushion",
+                  kind: "object",
+                  objectId: "analysis:cushion:2",
+                  bounds: { x: 0.3, y: 0.3, width: 0.2, height: 0.2 }, // Smaller area: 0.04, coverage 0.04
+                  centroid: { x: 0.4, y: 0.4 },
+                  coverage: 0.04,
+                }),
+              ],
+            }),
+          ],
+        }),
+      });
+
+      // Point at (0.35, 0.35) is inside BOTH sofa and cushion -> should pick cushion (smaller coverage)
+      const hitBoth = findSceneObjectAtNormalizedPoint(scene, 0.35, 0.35);
+      expect(hitBoth?.objectId).toBe("analysis:cushion:2");
+
+      // Point at (0.15, 0.15) is ONLY inside sofa
+      const hitSofa = findSceneObjectAtNormalizedPoint(scene, 0.15, 0.15);
+      expect(hitSofa?.objectId).toBe("analysis:sofa:1");
+
+      // Point at (0.95, 0.95) is outside all objects
+      const hitNone = findSceneObjectAtNormalizedPoint(scene, 0.95, 0.95);
+      expect(hitNone).toBeNull();
+    });
+
+    it("findSceneObjectById finds object node by objectId or node id", async () => {
+      const { findSceneObjectById } = await import("../viewer.js");
+
+      const scene = makeScene({
+        root: makeSceneNode({
+          id: "root-1",
+          name: "root",
+          kind: "root",
+          children: [
+            makeSceneNode({
+              id: "node-pillow",
+              kind: "object",
+              objectId: "obj-pillow-123",
+            }),
+          ],
+        }),
+      });
+
+      expect(findSceneObjectById(scene, "obj-pillow-123")?.id).toBe("node-pillow");
+      expect(findSceneObjectById(scene, "node-pillow")?.id).toBe("node-pillow");
+      expect(findSceneObjectById(scene, "unknown-id")).toBeNull();
+    });
+
+    it("supports selectObject, selection listeners, diagnostics, and visual highlight lifecycle", async () => {
+      const { Viewer } = await import("../viewer.js");
+      const { LineSegments } = await import("three");
+      (LineSegments as unknown as ReturnType<typeof vi.fn>).mockClear();
+
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      const semanticScene = makeScene({
+        dimensions: { width: 800, height: 600 },
+        root: makeSceneNode({
+          id: "root-1",
+          name: "root",
+          kind: "root",
+          children: [
+            makeSceneNode({
+              id: "cat-props",
+              kind: "category",
+              children: [
+                makeSceneNode({
+                  id: "obj-chair",
+                  kind: "object",
+                  objectId: "analysis:chair:1",
+                  bounds: { x: 0.2, y: 0.3, width: 0.4, height: 0.5 },
+                  centroid: { x: 0.4, y: 0.55 },
+                  depth: { min: 0.1, max: 0.6, mean: 0.35 },
+                }),
+              ],
+            }),
+          ],
+        }),
+      });
+
+      viewer.loadScene(semanticScene);
+
+      const listenerEvents: (string | null)[] = [];
+      const unsubscribe = viewer.addObjectSelectionListener((id) => {
+        listenerEvents.push(id);
+      });
+
+      expect(viewer.getSelectedObjectId()).toBeNull();
+      expect(viewer.getSelectedObject()).toBeNull();
+      expect(viewer.getDiagnostics()?.selectedObjectId).toBeNull();
+
+      // Select chair
+      viewer.selectObject("analysis:chair:1");
+      expect(viewer.getSelectedObjectId()).toBe("analysis:chair:1");
+      expect(viewer.getSelectedObject()?.id).toBe("obj-chair");
+      expect(viewer.getDiagnostics()?.selectedObjectId).toBe("analysis:chair:1");
+      expect(listenerEvents).toEqual(["analysis:chair:1"]);
+      expect(LineSegments).toHaveBeenCalled();
+
+      // Deselect chair
+      viewer.selectObject(null);
+      expect(viewer.getSelectedObjectId()).toBeNull();
+      expect(viewer.getSelectedObject()).toBeNull();
+      expect(viewer.getDiagnostics()?.selectedObjectId).toBeNull();
+      expect(listenerEvents).toEqual(["analysis:chair:1", null]);
+
+      // Unsubscribe
+      unsubscribe();
+      viewer.selectObject("analysis:chair:1");
+      expect(listenerEvents.length).toBe(2); // no new events delivered
+
+      viewer.dispose();
+    });
+
+    it("raycast picks object at pointer and updates selection on click", async () => {
+      const { Viewer } = await import("../viewer.js");
+
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      const semanticScene = makeScene({
+        dimensions: { width: 800, height: 600 },
+        root: makeSceneNode({
+          id: "root-1",
+          name: "root",
+          kind: "root",
+          children: [
+            makeSceneNode({
+              id: "df-1",
+              name: "depth-field",
+              kind: "mesh",
+            }),
+            makeSceneNode({
+              id: "cat-decor",
+              kind: "category",
+              children: [
+                makeSceneNode({
+                  id: "obj-painting",
+                  kind: "object",
+                  objectId: "analysis:painting:1",
+                  bounds: { x: 0.2, y: 0.2, width: 0.3, height: 0.3 }, // [0.2..0.5] x [0.2..0.5]
+                  centroid: { x: 0.35, y: 0.35 },
+                  coverage: 0.09,
+                }),
+              ],
+            }),
+          ],
+        }),
+      });
+
+      viewer.loadScene(semanticScene);
+
+      // Simulate a raycast hit on the mesh at UV (0.3, 0.7) -> image coords (0.3, 0.3), inside painting
+      const mockMeshObj = {
+        name: "depth-field",
+        isMesh: true,
+      };
+      mockRaycastHits = [
+        {
+          object: mockMeshObj,
+          point: { x: 0, y: 0, z: 0 },
+          uv: { x: 0.3, y: 0.7 }, // UV v=0.7 -> imgY = 1 - 0.7 = 0.3
+        },
+      ];
+
+      const picked = viewer.pickObjectAtNdc(0, 0);
+      expect(picked?.objectId).toBe("analysis:painting:1");
+
+      // Simulate click event on canvas (pointerdown -> pointerup at same spot)
+      const listeners = (
+        canvas as unknown as { _listeners: Record<string, ((e: unknown) => void)[]> }
+      )._listeners;
+      const pointerDown = listeners["pointerdown"]?.[0];
+      const pointerUp = listeners["pointerup"]?.[0];
+
+      expect(pointerDown).toBeDefined();
+      expect(pointerUp).toBeDefined();
+
+      // Click: delta < 5px
+      pointerDown?.({ button: 0, clientX: 400, clientY: 300 });
+      pointerUp?.({ button: 0, clientX: 401, clientY: 301 });
+      expect(viewer.getSelectedObjectId()).toBe("analysis:painting:1");
+
+      // Drag: delta >= 5px should NOT trigger selection
+      pointerDown?.({ button: 0, clientX: 100, clientY: 100 });
+      pointerUp?.({ button: 0, clientX: 200, clientY: 200 });
+      expect(viewer.getSelectedObjectId()).toBe("analysis:painting:1"); // unchanged
+
+      mockRaycastHits = [];
+      viewer.dispose();
+    });
+  });
+
+  describe("3D Controls, Depth Extrusion & View Modes", () => {
+    it("supports setting view modes: textured, wireframe, and normals", async () => {
+      const { Viewer } = await import("../viewer.js");
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      expect(viewer.getViewMode()).toBe("textured");
+
+      viewer.setViewMode("wireframe");
+      expect(viewer.getViewMode()).toBe("wireframe");
+
+      viewer.setViewMode("normals");
+      expect(viewer.getViewMode()).toBe("normals");
+
+      viewer.setViewMode("textured");
+      expect(viewer.getViewMode()).toBe("textured");
+
+      viewer.dispose();
+    });
+
+    it("supports dynamic depth scaling on scene group", async () => {
+      const { Viewer } = await import("../viewer.js");
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      expect(viewer.getDepthScale()).toBe(1.0);
+
+      viewer.setDepthScale(2.5);
+      expect(viewer.getDepthScale()).toBe(2.5);
+
+      // Clamps to min/max range [0.1, 5.0]
+      viewer.setDepthScale(0.01);
+      expect(viewer.getDepthScale()).toBe(0.1);
+
+      viewer.setDepthScale(10.0);
+      expect(viewer.getDepthScale()).toBe(5.0);
+
+      viewer.dispose();
+    });
+
+    it("supports camera presets and auto-rotate controls", async () => {
+      const { Viewer } = await import("../viewer.js");
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      expect(viewer.isAutoRotating()).toBe(false);
+      viewer.setAutoRotate(true, 0.5);
+      expect(viewer.isAutoRotating()).toBe(true);
+
+      viewer.setAutoRotate(false);
+      expect(viewer.isAutoRotating()).toBe(false);
+
+      expect(() => {
+        viewer.setCameraPreset("isometric");
+        viewer.setCameraPreset("side");
+        viewer.setCameraPreset("front");
+        viewer.setCameraPreset("top");
+      }).not.toThrow();
+
+      viewer.dispose();
+    });
   });
 });

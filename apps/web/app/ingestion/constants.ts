@@ -34,5 +34,8 @@ export const SEMANTIC_ASSET_CONTEXT_KEY = "semanticAsset";
 /** Key under which the {@link SceneAnalysisAsset} produced by the analyze-scene stage is stored. */
 export const SCENE_ANALYSIS_CONTEXT_KEY = "sceneAnalysis";
 
+/** Key under which the {@link SceneObjectCollectionAsset} produced by the assemble-scene-objects stage is stored. */
+export const SCENE_OBJECTS_CONTEXT_KEY = "sceneObjects";
+
 /** Key under which the {@link SpatialScene} produced by the scene stage is stored. */
 export const SPATIAL_SCENE_CONTEXT_KEY = "spatialScene";

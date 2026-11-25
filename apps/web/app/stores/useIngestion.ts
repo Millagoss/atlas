@@ -10,6 +10,7 @@ const INGESTION_STAGES = [
   "generate-depth",
   "generate-semantics",
   "analyze-scene",
+  "assemble-scene-objects",
   "build-spatial-scene",
 ] as const;
 
@@ -109,6 +110,7 @@ export function useIngestion() {
       dispatch({ type: "SET_PROCESSING", payload: true });
       dispatch({ type: "SET_INGESTION_ERROR", payload: null });
       dispatch({ type: "SET_SCENE_ANALYSIS_ASSET", payload: null });
+      dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: null });
       dispatch({ type: "SET_SEMANTIC_ASSET", payload: null });
       dispatch({ type: "SET_DEPTH_ASSET", payload: null });
       dispatch({ type: "SET_SPATIAL_SCENE", payload: null });
@@ -125,7 +127,7 @@ export function useIngestion() {
       const result = await ingestImage(file, { registry, pipeline, extractor, logger });
 
       if (result.ok) {
-        const { asset, previewUrl, depth, semantic, analysis, scene } = result.data;
+        const { asset, previewUrl, depth, semantic, analysis, sceneObjects, scene } = result.data;
         dispatch({ type: "SET_ORIGINAL_IMAGE", payload: previewUrl });
         dispatch({ type: "SET_CURRENT_ASSET", payload: asset });
         dispatch({ type: "SET_ASSET_ID", payload: asset.id });
@@ -137,11 +139,13 @@ export function useIngestion() {
         dispatch({ type: "SET_DEPTH_MAP", payload: preview });
         dispatch({ type: "SET_SEMANTIC_ASSET", payload: semantic });
         dispatch({ type: "SET_SCENE_ANALYSIS_ASSET", payload: analysis });
+        dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: sceneObjects });
         dispatch({ type: "SET_SPATIAL_SCENE", payload: scene });
         dispatch({ type: "SET_REGISTRY_COUNT", payload: registry.size() });
       } else {
         dispatch({ type: "SET_INGESTION_ERROR", payload: result.error.message });
         dispatch({ type: "SET_SCENE_ANALYSIS_ASSET", payload: null });
+        dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: null });
         dispatch({ type: "SET_REGISTRY_COUNT", payload: registry.size() });
       }
 

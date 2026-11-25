@@ -3,6 +3,7 @@ import type {
   AnyAsset,
   DepthAsset,
   SceneAnalysisAsset,
+  SceneObjectCollectionAsset,
   SemanticAsset,
   SpatialScene,
 } from "@atlas/shared";
@@ -42,6 +43,8 @@ export interface SandboxState {
   semanticAsset: SemanticAsset | null;
   /** The SceneAnalysisAsset produced by the analyze-scene pipeline stage. */
   sceneAnalysisAsset: SceneAnalysisAsset | null;
+  /** The SceneObjectCollectionAsset produced by the assemble-scene-objects pipeline stage. */
+  sceneObjectsAsset: SceneObjectCollectionAsset | null;
   /** The SpatialScene produced by the build-spatial-scene pipeline stage. */
   spatialScene: SpatialScene | null;
   runtimeScene: unknown;
@@ -69,6 +72,8 @@ export interface SandboxState {
   navigationMode: NavigationMode | null;
   /** Active renderer diagnostics from the viewer engine. */
   viewerDiagnostics: ViewerDiagnostics | null;
+  /** Currently selected canonical scene object ID, or null if unselected. */
+  selectedObjectId: string | null;
 }
 
 export type SandboxAction =
@@ -78,6 +83,7 @@ export type SandboxAction =
   | { type: "SET_DEPTH_ASSET"; payload: DepthAsset | null }
   | { type: "SET_SEMANTIC_ASSET"; payload: SemanticAsset | null }
   | { type: "SET_SCENE_ANALYSIS_ASSET"; payload: SceneAnalysisAsset | null }
+  | { type: "SET_SCENE_OBJECTS_ASSET"; payload: SceneObjectCollectionAsset | null }
   | { type: "SET_SPATIAL_SCENE"; payload: SpatialScene | null }
   | { type: "SET_RUNTIME_SCENE"; payload: unknown }
   | { type: "APPEND_LOG"; payload: LogEntry }
@@ -97,6 +103,7 @@ export type SandboxAction =
   | { type: "SET_CAMERA_STATE"; payload: CameraState | null }
   | { type: "SET_NAVIGATION_MODE"; payload: NavigationMode | null }
   | { type: "SET_VIEWER_DIAGNOSTICS"; payload: ViewerDiagnostics | null }
+  | { type: "SELECT_OBJECT"; payload: string | null }
   | { type: "RESET" };
 
 export const initialState: SandboxState = {
@@ -106,6 +113,7 @@ export const initialState: SandboxState = {
   depthAsset: null,
   semanticAsset: null,
   sceneAnalysisAsset: null,
+  sceneObjectsAsset: null,
   spatialScene: null,
   runtimeScene: null,
   logs: [],
@@ -120,6 +128,7 @@ export const initialState: SandboxState = {
   cameraState: null,
   navigationMode: null,
   viewerDiagnostics: null,
+  selectedObjectId: null,
 };
 
 export function sandboxReducer(state: SandboxState, action: SandboxAction): SandboxState {
@@ -136,6 +145,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, semanticAsset: action.payload };
     case "SET_SCENE_ANALYSIS_ASSET":
       return { ...state, sceneAnalysisAsset: action.payload };
+    case "SET_SCENE_OBJECTS_ASSET":
+      return { ...state, sceneObjectsAsset: action.payload };
     case "SET_SPATIAL_SCENE":
       return { ...state, spatialScene: action.payload };
     case "SET_RUNTIME_SCENE":
@@ -179,6 +190,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, navigationMode: action.payload };
     case "SET_VIEWER_DIAGNOSTICS":
       return { ...state, viewerDiagnostics: action.payload };
+    case "SELECT_OBJECT":
+      return { ...state, selectedObjectId: action.payload };
     case "RESET":
       return initialState;
     default:

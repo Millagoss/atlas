@@ -4,13 +4,14 @@ import {
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
+  createSceneObjectCollectionAsset,
   createSpatialScene,
   generateId,
   type ImageAsset,
   type DepthAsset,
   type SemanticAsset,
 } from "@atlas/shared";
-import { createIngestionPipeline, ingestImage } from "../index";
+import { createAnalyzeSceneStage, createIngestionPipeline, ingestImage } from "../index";
 import type {
   ExtractedImageMeta,
   ImageMetadataExtractor,
@@ -18,7 +19,7 @@ import type {
   IngestionLogLevel,
 } from "../index";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SceneAnalyzer, SpatialSceneBuilder } from "@atlas/scene-engine";
+import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
 import { Pipeline } from "@atlas/pipeline";
 import {
   ingestImageStage,
@@ -158,11 +159,42 @@ function fakeSceneBuilder(): SpatialSceneBuilder {
   };
 }
 
+function fakeSceneObjectAssembler(): SceneObjectAssembler {
+  return {
+    assemble: (analysis) =>
+      Promise.resolve(
+        createSceneObjectCollectionAsset({
+          mimeType: "application/json",
+          dimensions: analysis.dimensions,
+          sourceImageId: analysis.sourceImageId,
+          sourceDepthId: analysis.sourceDepthId,
+          sourceSemanticId: analysis.sourceSemanticId,
+          sourceAnalysisId: analysis.id,
+          objects: [
+            {
+              id: `${analysis.id}:object:1:0`,
+              category: "sky",
+              label: "sky",
+              regionIds: [`${analysis.sourceSemanticId}:region:1:0`],
+              confidence: 0.9,
+              coverage: 1,
+              bounds: { x: 0, y: 0, width: 1, height: 1 },
+              centroid: { x: 0.5, y: 0.5 },
+              depth: { min: 0.4, max: 0.6, mean: 0.5 },
+            },
+          ],
+          processingTime: 3,
+        }),
+      ),
+  };
+}
+
 function fakePipeline() {
   return createIngestionPipeline({
     depthProvider: fakeDepthProvider(),
     segmentationProvider: fakeSegmentationProvider(),
     sceneAnalyzer: fakeSceneAnalyzer(),
+    sceneObjectAssembler: fakeSceneObjectAssembler(),
     sceneBuilder: fakeSceneBuilder(),
   });
 }
@@ -197,17 +229,19 @@ describe("ingestImage", () => {
       expect(result.data.depth.type).toBe("depth");
       expect(result.data.semantic.type).toBe("semantic");
       expect(result.data.analysis.type).toBe("scene-analysis");
+      expect(result.data.sceneObjects.type).toBe("scene-objects");
       expect(result.data.scene.type).toBe("spatial-scene");
     }
-    expect(registry.size()).toBe(5);
+    expect(registry.size()).toBe(6);
     expect(registry.getByType("image")).toHaveLength(1);
     expect(registry.getByType("depth")).toHaveLength(1);
     expect(registry.getByType("semantic")).toHaveLength(1);
     expect(registry.getByType("scene-analysis")).toHaveLength(1);
+    expect(registry.getByType("scene-objects")).toHaveLength(1);
     expect(registry.getByType("spatial-scene")).toHaveLength(1);
   });
 
-  it("registers five first-class assets after a fresh successful ingestion", async () => {
+  it("registers six first-class assets after a fresh successful ingestion", async () => {
     const registry = new AssetRegistry();
     const pipeline = fakePipeline();
     const extractor = fakeExtractor({ dimensions: { width: 4, height: 4 }, previewUrl: "blob" });
@@ -221,11 +255,12 @@ describe("ingestImage", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(registry.size()).toBe(5);
+    expect(registry.size()).toBe(6);
     expect(registry.getByType("image")).toHaveLength(1);
     expect(registry.getByType("depth")).toHaveLength(1);
     expect(registry.getByType("semantic")).toHaveLength(1);
     expect(registry.getByType("scene-analysis")).toHaveLength(1);
+    expect(registry.getByType("scene-objects")).toHaveLength(1);
     expect(registry.getByType("spatial-scene")).toHaveLength(1);
   });
 
@@ -248,7 +283,26 @@ describe("ingestImage", () => {
     expect(semantics[0]?.type).toBe("semantic");
   });
 
-  it("emits the full lifecycle log sequence including semantic generation and scene analysis", async () => {
+  it("registers the SceneObjectCollectionAsset in the Asset Registry", async () => {
+    const registry = new AssetRegistry();
+    const pipeline = fakePipeline();
+    const extractor = fakeExtractor({ dimensions: { width: 4, height: 4 }, previewUrl: "blob" });
+    const logger = capturingLogger().logger;
+
+    const result = await ingestImage(makeFile("a.png", "image/png"), {
+      registry,
+      pipeline,
+      extractor,
+      logger,
+    });
+
+    expect(result.ok).toBe(true);
+    const sceneObjects = registry.getByType("scene-objects");
+    expect(sceneObjects).toHaveLength(1);
+    expect(sceneObjects[0]?.type).toBe("scene-objects");
+  });
+
+  it("emits the full lifecycle log sequence including semantic generation, scene analysis, and scene object assembly", async () => {
     const registry = new AssetRegistry();
     const pipeline = fakePipeline();
     const extractor = fakeExtractor({ dimensions: { width: 1, height: 1 }, previewUrl: "blob" });
@@ -269,6 +323,11 @@ describe("ingestImage", () => {
     expect(messages.some((m) => m.startsWith("Scene Analysis Completed:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Connected Regions:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Scene Analysis Duration:"))).toBe(true);
+    expect(messages).toContain("Scene Object Assembly Started");
+    expect(messages.some((m) => m.startsWith("Scene Object Assembly Completed:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Object Count:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Category Count:"))).toBe(true);
+    expect(messages.some((m) => m.startsWith("Scene Object Assembly Duration:"))).toBe(true);
     expect(messages.some((m) => m.startsWith("Pipeline Completed"))).toBe(true);
     expect(messages.some((m) => m.startsWith("SpatialScene Created:"))).toBe(true);
   });
@@ -281,6 +340,32 @@ describe("ingestImage", () => {
         ingestImageStage,
         createGenerateDepthStage(fakeDepthProvider()),
         createGenerateSemanticsStage(fakeSegmentationProvider()),
+        createBuildSpatialSceneStage(fakeSceneBuilder()),
+      ],
+    });
+    const extractor = fakeExtractor({ dimensions: { width: 2, height: 2 }, previewUrl: "blob" });
+    const logger = capturingLogger().logger;
+
+    const result = await ingestImage(makeFile("a.png", "image/png"), {
+      registry,
+      pipeline,
+      extractor,
+      logger,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("PIPELINE_INCOMPLETE");
+  });
+
+  it("returns PIPELINE_INCOMPLETE when scene-objects output is missing", async () => {
+    const registry = new AssetRegistry();
+    // Pipeline without assemble-scene-objects — produces analysis but no scene-objects.
+    const pipeline = new Pipeline({
+      stages: [
+        ingestImageStage,
+        createGenerateDepthStage(fakeDepthProvider()),
+        createGenerateSemanticsStage(fakeSegmentationProvider()),
+        createAnalyzeSceneStage(fakeSceneAnalyzer()),
         createBuildSpatialSceneStage(fakeSceneBuilder()),
       ],
     });
@@ -378,6 +463,7 @@ describe("ingestImage", () => {
       depthProvider: fakeDepthProvider(),
       segmentationProvider: fakeSegmentationProvider(),
       sceneAnalyzer: fakeSceneAnalyzer(),
+      sceneObjectAssembler: fakeSceneObjectAssembler(),
       sceneBuilder: fakeSceneBuilder(),
     });
     let seenAsset: unknown = undefined;

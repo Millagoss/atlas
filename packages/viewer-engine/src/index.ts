@@ -1,4 +1,10 @@
-export { Viewer, createViewer } from "./viewer.js";
+export {
+  Viewer,
+  createViewer,
+  createBoundingBoxLineGeometry,
+  findSceneObjectAtNormalizedPoint,
+  findSceneObjectById,
+} from "./viewer.js";
 export type {
   ViewerConfig,
   ViewerLifecycleEvent,
@@ -7,6 +13,8 @@ export type {
   LightingConfig,
   RendererSettings,
   CameraDiagnostics,
+  ObjectSelectionCallback,
+  ViewMode,
 } from "./viewer.js";
 export {
   DEFAULT_LIGHTING_CONFIG,
@@ -14,7 +22,9 @@ export {
   setupLighting,
   configureShadows,
   createMeshMaterial,
+  createDepthDataTexture,
 } from "./rendering.js";
+export type { DepthShaderOptions, DepthShaderDiagnostics } from "./rendering.js";
 export {
   GeometryCache,
   TextureCache,
@@ -29,6 +39,7 @@ export type { CacheStats, SceneResourceCounts } from "./resources.js";
 export { CameraControls, ORBIT_LIMITS } from "./camera-controls.js";
 export type {
   CameraState,
+  CameraPreset,
   NavigationMode,
   NavigationEvent,
   NavigationCallback,

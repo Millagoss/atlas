@@ -1,11 +1,16 @@
 import { describe, it, expect, vi } from "vitest";
-import { createIngestionPipeline, createAnalyzeSceneStage } from "../index";
+import {
+  createIngestionPipeline,
+  createAnalyzeSceneStage,
+  createAssembleSceneObjectsStage,
+} from "../index";
 import { createPipelineContext } from "@atlas/pipeline";
 import {
   IMAGE_ASSET_CONTEXT_KEY,
   DEPTH_ASSET_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SCENE_ANALYSIS_CONTEXT_KEY,
+  SCENE_OBJECTS_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "../index";
 import {
@@ -13,6 +18,7 @@ import {
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
+  createSceneObjectCollectionAsset,
   createSpatialScene,
   generateId,
   AssetRegistry,
@@ -20,9 +26,10 @@ import {
   type DepthAsset,
   type SemanticAsset,
   type SceneAnalysisAsset,
+  type SceneObjectCollectionAsset,
 } from "@atlas/shared";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SceneAnalyzer, SpatialSceneBuilder } from "@atlas/scene-engine";
+import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
 
 function fakeDepthProvider(): DepthProvider {
   return {
@@ -108,7 +115,7 @@ function fakeSceneAnalyzer(analyzeFn?: SceneAnalyzer["analyze"]): SceneAnalyzer 
 
 function fakeSceneBuilder(): SpatialSceneBuilder {
   return {
-    build: (image: ImageAsset, depth: DepthAsset) =>
+    build: (image: ImageAsset, depth: DepthAsset, sceneObjects?: SceneObjectCollectionAsset) =>
       Promise.resolve(
         createSpatialScene({
           mimeType: "application/json",
@@ -118,9 +125,48 @@ function fakeSceneBuilder(): SpatialSceneBuilder {
             name: "root",
             children: [{ id: generateId(), name: "plane", children: [] }],
           },
-          metadata: { sourceImageId: image.id, sourceDepthId: depth.id, nodeCount: 2 },
+          metadata: {
+            sourceImageId: image.id,
+            sourceDepthId: depth.id,
+            nodeCount: 2,
+            hasSemanticSceneGraph: Boolean(sceneObjects),
+          },
         }),
       ),
+  };
+}
+
+function fakeSceneObjectAssembler(
+  assembleFn?: SceneObjectAssembler["assemble"],
+): SceneObjectAssembler {
+  return {
+    assemble:
+      assembleFn ??
+      ((analysis) =>
+        Promise.resolve(
+          createSceneObjectCollectionAsset({
+            mimeType: "application/json",
+            dimensions: analysis.dimensions,
+            sourceImageId: analysis.sourceImageId,
+            sourceDepthId: analysis.sourceDepthId,
+            sourceSemanticId: analysis.sourceSemanticId,
+            sourceAnalysisId: analysis.id,
+            objects: [
+              {
+                id: `${analysis.id}:object:1:0`,
+                category: "sky",
+                label: "sky",
+                regionIds: [`${analysis.sourceSemanticId}:region:1:0`],
+                confidence: 0.9,
+                coverage: 1,
+                bounds: { x: 0, y: 0, width: 1, height: 1 },
+                centroid: { x: 0.5, y: 0.5 },
+                depth: { min: 0.4, max: 0.6, mean: 0.5 },
+              },
+            ],
+            processingTime: 2,
+          }),
+        )),
   };
 }
 
@@ -129,6 +175,7 @@ function pipelineDeps(
     depthProvider: DepthProvider;
     segmentationProvider: SegmentationProvider;
     sceneAnalyzer: SceneAnalyzer;
+    sceneObjectAssembler: SceneObjectAssembler;
     sceneBuilder: SpatialSceneBuilder;
   }> = {},
 ) {
@@ -136,6 +183,7 @@ function pipelineDeps(
     depthProvider: overrides.depthProvider ?? fakeDepthProvider(),
     segmentationProvider: overrides.segmentationProvider ?? fakeSegmentationProvider(),
     sceneAnalyzer: overrides.sceneAnalyzer ?? fakeSceneAnalyzer(),
+    sceneObjectAssembler: overrides.sceneObjectAssembler ?? fakeSceneObjectAssembler(),
     sceneBuilder: overrides.sceneBuilder ?? fakeSceneBuilder(),
   };
 }
@@ -150,11 +198,12 @@ describe("ingestion pipeline stages", () => {
       "generate-depth",
       "generate-semantics",
       "analyze-scene",
+      "assemble-scene-objects",
       "build-spatial-scene",
     ]);
   });
 
-  it("executes all stages and produces depth + semantic + analysis + scene in context", async () => {
+  it("executes all stages and produces depth + semantic + analysis + sceneObjects + scene in context", async () => {
     const pipeline = createIngestionPipeline(pipelineDeps());
     const ctx = createPipelineContext();
     const asset = createImageAsset({
@@ -172,6 +221,7 @@ describe("ingestion pipeline stages", () => {
       "generate-depth",
       "generate-semantics",
       "analyze-scene",
+      "assemble-scene-objects",
       "build-spatial-scene",
     ]);
     expect(ctx.get<ImageAsset>(IMAGE_ASSET_CONTEXT_KEY)).toBe(asset);
@@ -189,6 +239,11 @@ describe("ingestion pipeline stages", () => {
     expect(analysis).toBeDefined();
     expect(analysis?.type).toBe("scene-analysis");
     expect(analysis?.sourceSemanticId).toBe(semantic?.id);
+
+    const sceneObjects = ctx.get<SceneObjectCollectionAsset>(SCENE_OBJECTS_CONTEXT_KEY);
+    expect(sceneObjects).toBeDefined();
+    expect(sceneObjects?.type).toBe("scene-objects");
+    expect(sceneObjects?.sourceAnalysisId).toBe(analysis?.id);
 
     const scene = ctx.get(SPATIAL_SCENE_CONTEXT_KEY);
     expect(scene).toBeDefined();
@@ -234,11 +289,75 @@ describe("ingestion pipeline stages", () => {
     expect(ctx.get(SCENE_ANALYSIS_CONTEXT_KEY)).toBeUndefined();
   });
 
+  it("calls the scene object assembler exactly once with the scene analysis output", async () => {
+    const base = fakeSceneObjectAssembler();
+    const assemble = vi.fn((...args: Parameters<SceneObjectAssembler["assemble"]>) =>
+      base.assemble(...args),
+    );
+    const pipeline = createIngestionPipeline(pipelineDeps({ sceneObjectAssembler: { assemble } }));
+    const ctx = createPipelineContext();
+    const asset = createImageAsset({
+      mimeType: "image/png",
+      dimensions: { width: 4, height: 4 },
+      id: "img-probe",
+    });
+    ctx.set(IMAGE_ASSET_CONTEXT_KEY, asset);
+
+    await pipeline.execute(ctx);
+
+    expect(assemble).toHaveBeenCalledTimes(1);
+    const [analysisArg] = assemble.mock.calls[0] ?? [];
+    expect(analysisArg?.type).toBe("scene-analysis");
+  });
+
+  it("skips assemble-scene-objects when scene analysis is absent", async () => {
+    const assemble = vi.fn();
+    const stage = createAssembleSceneObjectsStage({ assemble });
+    const ctx = createPipelineContext();
+    // analysis intentionally missing
+
+    await stage.execute(ctx);
+
+    expect(assemble).not.toHaveBeenCalled();
+    expect(ctx.get(SCENE_OBJECTS_CONTEXT_KEY)).toBeUndefined();
+  });
+
   it("does not register anything in the registry during pipeline execution", async () => {
     const registry = new AssetRegistry();
     const pipeline = createIngestionPipeline(pipelineDeps());
     await pipeline.execute(createPipelineContext());
 
     expect(registry.size()).toBe(0);
+  });
+
+  it("passes sceneObjects from context into sceneBuilder.build", async () => {
+    const buildSpy = vi.fn().mockImplementation((image: ImageAsset, depth: DepthAsset) =>
+      Promise.resolve(
+        createSpatialScene({
+          mimeType: "application/json",
+          dimensions: image.dimensions,
+          root: { id: generateId(), name: "root", children: [] },
+          metadata: { sourceImageId: image.id, sourceDepthId: depth.id, nodeCount: 1 },
+        }),
+      ),
+    );
+    const pipeline = createIngestionPipeline(pipelineDeps({ sceneBuilder: { build: buildSpy } }));
+    const ctx = createPipelineContext();
+    const asset = createImageAsset({
+      mimeType: "image/png",
+      dimensions: { width: 10, height: 10 },
+      id: "img-test",
+    });
+    ctx.set(IMAGE_ASSET_CONTEXT_KEY, asset);
+
+    await pipeline.execute(ctx);
+
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    const passedSceneObjects = (
+      buildSpy.mock.calls[0] as [ImageAsset, DepthAsset, SceneObjectCollectionAsset?]
+    )[2];
+    expect(passedSceneObjects).toBeDefined();
+    expect(passedSceneObjects?.type).toBe("scene-objects");
+    expect(passedSceneObjects?.sourceImageId).toBe("img-test");
   });
 });

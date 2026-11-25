@@ -8,6 +8,7 @@ export {
   DEPTH_ASSET_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SCENE_ANALYSIS_CONTEXT_KEY,
+  SCENE_OBJECTS_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
 export type { SupportedImageType } from "./constants.js";
@@ -23,6 +24,7 @@ export {
   createGenerateDepthStage,
   createGenerateSemanticsStage,
   createAnalyzeSceneStage,
+  createAssembleSceneObjectsStage,
   createBuildSpatialSceneStage,
   ingestImageStage,
 } from "./stages.js";

@@ -17,14 +17,19 @@ export type {
   RegionDepthStatistics,
   AnalyzedSemanticRegion,
   SceneAnalysisAsset,
+  SceneObjectCategory,
+  SceneObject,
+  SceneObjectCollectionAsset,
   SpatialScene,
   SpatialSceneNode,
+  SpatialSceneNodeKind,
   SpatialSceneInitOptions,
   AnyAsset,
   AssetInitOptions,
   DimensionedAssetInitOptions,
   SemanticAssetInitOptions,
   SceneAnalysisAssetInitOptions,
+  SceneObjectCollectionAssetInitOptions,
 } from "./types.js";
 
 export {
@@ -33,6 +38,7 @@ export {
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
+  createSceneObjectCollectionAsset,
   createSpatialScene,
 } from "./factories.js";
 

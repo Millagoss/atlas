@@ -21,8 +21,12 @@ import type {
   NormalizedPoint2D,
   RegionDepthStatistics,
   SceneAnalysisAsset,
+  SceneObject,
+  SceneObjectCategory,
+  SceneObjectCollectionAsset,
   SpatialScene,
   SpatialSceneNode,
+  SpatialSceneNodeKind,
 } from "./types.js";
 
 const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
@@ -31,7 +35,26 @@ const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
   "depth",
   "semantic",
   "scene-analysis",
+  "scene-objects",
   "spatial-scene",
+]);
+
+const KNOWN_SCENE_OBJECT_CATEGORIES: ReadonlySet<SceneObjectCategory> = new Set([
+  "structure",
+  "terrain",
+  "vegetation",
+  "water",
+  "infrastructure",
+  "sky",
+  "unknown",
+]);
+
+export const KNOWN_SCENE_NODE_KINDS: ReadonlySet<SpatialSceneNodeKind> = new Set([
+  "root",
+  "mesh",
+  "category",
+  "object",
+  "group",
 ]);
 
 /** Floating-point slack for bounds.x + bounds.width <= 1 (and height). */
@@ -98,7 +121,42 @@ function validateDimensioned(asset: RecordLike): string | null {
   return null;
 }
 
-/** Recursively verify a scene-graph node has the required string fields. */
+function isUnitInterval(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isNormalizedPoint(value: unknown): value is NormalizedPoint2D {
+  if (!isRecord(value)) return false;
+  return isUnitInterval(value["x"]) && isUnitInterval(value["y"]);
+}
+
+function isNormalizedBounds(value: unknown): value is NormalizedBounds2D {
+  if (!isRecord(value)) return false;
+  const x = value["x"];
+  const y = value["y"];
+  const width = value["width"];
+  const height = value["height"];
+  if (
+    !isUnitInterval(x) ||
+    !isUnitInterval(y) ||
+    !isUnitInterval(width) ||
+    !isUnitInterval(height)
+  ) {
+    return false;
+  }
+  return x + width <= 1 + BOUNDS_EPSILON && y + height <= 1 + BOUNDS_EPSILON;
+}
+
+function isRegionDepth(value: unknown): value is RegionDepthStatistics {
+  if (!isRecord(value)) return false;
+  const min = value["min"];
+  const max = value["max"];
+  const mean = value["mean"];
+  if (!isUnitInterval(min) || !isUnitInterval(max) || !isUnitInterval(mean)) return false;
+  return min <= mean && mean <= max;
+}
+
+/** Recursively verify a scene-graph node has the required fields and well-typed metadata. */
 function isSceneNode(value: unknown): value is SpatialSceneNode {
   if (!isRecord(value)) return false;
   const id = value["id"];
@@ -107,6 +165,69 @@ function isSceneNode(value: unknown): value is SpatialSceneNode {
   if (typeof id !== "string" || id.length === 0) return false;
   if (typeof name !== "string") return false;
   if (!Array.isArray(children)) return false;
+
+  const kind = value["kind"];
+  if (
+    kind !== undefined &&
+    (typeof kind !== "string" || !KNOWN_SCENE_NODE_KINDS.has(kind as SpatialSceneNodeKind))
+  ) {
+    return false;
+  }
+
+  const category = value["category"];
+  if (
+    category !== undefined &&
+    (typeof category !== "string" ||
+      !KNOWN_SCENE_OBJECT_CATEGORIES.has(category as SceneObjectCategory))
+  ) {
+    return false;
+  }
+
+  const objectId = value["objectId"];
+  if (objectId !== undefined && (typeof objectId !== "string" || objectId.length === 0)) {
+    return false;
+  }
+
+  const label = value["label"];
+  if (label !== undefined && typeof label !== "string") {
+    return false;
+  }
+
+  const confidence = value["confidence"];
+  if (confidence !== undefined && !isUnitInterval(confidence)) {
+    return false;
+  }
+
+  const coverage = value["coverage"];
+  if (coverage !== undefined && !isUnitInterval(coverage)) {
+    return false;
+  }
+
+  const bounds = value["bounds"];
+  if (bounds !== undefined && !isNormalizedBounds(bounds)) {
+    return false;
+  }
+
+  const centroid = value["centroid"];
+  if (centroid !== undefined && !isNormalizedPoint(centroid)) {
+    return false;
+  }
+
+  const depth = value["depth"];
+  if (depth !== undefined && !isRegionDepth(depth)) {
+    return false;
+  }
+
+  const regionIds = value["regionIds"];
+  if (
+    regionIds !== undefined &&
+    (!Array.isArray(regionIds) ||
+      regionIds.length === 0 ||
+      !regionIds.every((r) => typeof r === "string" && r.length > 0))
+  ) {
+    return false;
+  }
+
   return children.every((child) => isSceneNode(child));
 }
 
@@ -212,41 +333,6 @@ function validateSemantic(asset: RecordLike): string | null {
   return null;
 }
 
-function isUnitInterval(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
-}
-
-function isNormalizedPoint(value: unknown): value is NormalizedPoint2D {
-  if (!isRecord(value)) return false;
-  return isUnitInterval(value["x"]) && isUnitInterval(value["y"]);
-}
-
-function isNormalizedBounds(value: unknown): value is NormalizedBounds2D {
-  if (!isRecord(value)) return false;
-  const x = value["x"];
-  const y = value["y"];
-  const width = value["width"];
-  const height = value["height"];
-  if (
-    !isUnitInterval(x) ||
-    !isUnitInterval(y) ||
-    !isUnitInterval(width) ||
-    !isUnitInterval(height)
-  ) {
-    return false;
-  }
-  return x + width <= 1 + BOUNDS_EPSILON && y + height <= 1 + BOUNDS_EPSILON;
-}
-
-function isRegionDepth(value: unknown): value is RegionDepthStatistics {
-  if (!isRecord(value)) return false;
-  const min = value["min"];
-  const max = value["max"];
-  const mean = value["mean"];
-  if (!isUnitInterval(min) || !isUnitInterval(max) || !isUnitInterval(mean)) return false;
-  return min <= mean && mean <= max;
-}
-
 function isAnalyzedSemanticRegion(value: unknown): value is AnalyzedSemanticRegion {
   if (!isRecord(value)) return false;
   const id = value["id"];
@@ -300,6 +386,85 @@ function validateSceneAnalysis(asset: RecordLike): string | null {
     regionCount !== regions.length
   ) {
     return "asset.regionCount must equal regions.length";
+  }
+  const processingTime = asset["processingTime"];
+  if (
+    typeof processingTime !== "number" ||
+    !Number.isFinite(processingTime) ||
+    processingTime < 0
+  ) {
+    return "asset.processingTime must be a non-negative number";
+  }
+  return null;
+}
+
+function isSceneObject(value: unknown): value is SceneObject {
+  if (!isRecord(value)) return false;
+  const id = value["id"];
+  const category = value["category"];
+  const label = value["label"];
+  const regionIds = value["regionIds"];
+  const confidence = value["confidence"];
+  const coverage = value["coverage"];
+
+  if (typeof id !== "string" || id.length === 0) return false;
+  if (
+    typeof category !== "string" ||
+    !KNOWN_SCENE_OBJECT_CATEGORIES.has(category as SceneObjectCategory)
+  ) {
+    return false;
+  }
+  if (typeof label !== "string" || label.length === 0) return false;
+  if (!Array.isArray(regionIds) || regionIds.length === 0) return false;
+  const regionIdSet = new Set<string>();
+  for (const rId of regionIds) {
+    if (typeof rId !== "string" || rId.length === 0 || regionIdSet.has(rId)) {
+      return false;
+    }
+    regionIdSet.add(rId);
+  }
+  if (!isUnitInterval(confidence) || !isUnitInterval(coverage)) return false;
+  if (!isNormalizedBounds(value["bounds"])) return false;
+  if (!isNormalizedPoint(value["centroid"])) return false;
+  if (!isRegionDepth(value["depth"])) return false;
+  return true;
+}
+
+function validateSceneObjects(asset: RecordLike): string | null {
+  const baseError = validateBase(asset);
+  if (baseError !== null) return baseError;
+  if (!isDimensions(asset["dimensions"])) {
+    return "asset.dimensions must be { width: integer>0, height: integer>0 }";
+  }
+  for (const key of [
+    "sourceImageId",
+    "sourceDepthId",
+    "sourceSemanticId",
+    "sourceAnalysisId",
+  ] as const) {
+    const value = asset[key];
+    if (typeof value !== "string" || value.length === 0) {
+      return `asset.${key} must be a non-empty string`;
+    }
+  }
+  const objects = asset["objects"];
+  if (!Array.isArray(objects) || !objects.every((o) => isSceneObject(o))) {
+    return "asset.objects must be an array of SceneObject";
+  }
+  const objectIds = new Set<string>();
+  for (const obj of objects) {
+    if (objectIds.has(obj.id)) {
+      return "asset.objects cannot contain duplicate ids";
+    }
+    objectIds.add(obj.id);
+  }
+  const objectCount = asset["objectCount"];
+  if (
+    typeof objectCount !== "number" ||
+    !Number.isInteger(objectCount) ||
+    objectCount !== objects.length
+  ) {
+    return "asset.objectCount must equal objects.length";
   }
   const processingTime = asset["processingTime"];
   if (
@@ -367,6 +532,12 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
       ? { ok: true, data: freezeAssumed(input) as unknown as SceneAnalysisAsset }
       : fail(error);
   }
+  if (type === "scene-objects") {
+    const error = validateSceneObjects(input);
+    return error === null
+      ? { ok: true, data: freezeAssumed(input) as unknown as SceneObjectCollectionAsset }
+      : fail(error);
+  }
   if (type === "spatial-scene") {
     const error = validateSpatialScene(input);
     return error === null
@@ -387,7 +558,12 @@ function freezeSceneNode(value: RecordLike): void {
     for (const child of children) {
       if (isRecord(child)) freezeSceneNode(child);
     }
+    Object.freeze(children);
   }
+  if (isRecord(value["bounds"])) Object.freeze(value["bounds"]);
+  if (isRecord(value["centroid"])) Object.freeze(value["centroid"]);
+  if (isRecord(value["depth"])) Object.freeze(value["depth"]);
+  if (Array.isArray(value["regionIds"])) Object.freeze(value["regionIds"]);
   Object.freeze(value);
 }
 
@@ -422,6 +598,19 @@ function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
       }
     }
     Object.freeze(analyzedRegions);
+  }
+  const sceneObjects = value["objects"];
+  if (Array.isArray(sceneObjects)) {
+    for (const obj of sceneObjects) {
+      if (isRecord(obj)) {
+        if (Array.isArray(obj["regionIds"])) Object.freeze(obj["regionIds"]);
+        if (isRecord(obj["bounds"])) Object.freeze(obj["bounds"]);
+        if (isRecord(obj["centroid"])) Object.freeze(obj["centroid"]);
+        if (isRecord(obj["depth"])) Object.freeze(obj["depth"]);
+        Object.freeze(obj);
+      }
+    }
+    Object.freeze(sceneObjects);
   }
   return Object.freeze(value);
 }

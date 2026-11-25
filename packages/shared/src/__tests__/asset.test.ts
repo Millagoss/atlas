@@ -5,6 +5,7 @@ import {
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
+  createSceneObjectCollectionAsset,
   createSpatialScene,
   validateAsset,
   serializeAsset,
@@ -16,8 +17,12 @@ import type {
   AtlasError,
   AtlasResult,
   SceneAnalysisAsset,
+  SceneObject,
+  SceneObjectCategory,
+  SceneObjectCollectionAsset,
   SemanticAsset,
   SpatialSceneNode,
+  SpatialSceneNodeKind,
 } from "../index.js";
 
 const PNG = "image/png";
@@ -31,6 +36,38 @@ const SIMPLE_SCENE_ROOT: SpatialSceneNode = {
   children: [
     { id: "img-plane", name: "image-plane", children: [] },
     { id: "depth-field", name: "depth-field", children: [] },
+  ],
+};
+
+const SEMANTIC_SCENE_ROOT: SpatialSceneNode = {
+  id: "root-001",
+  name: "root",
+  kind: "root",
+  children: [
+    { id: "img-plane", name: "image-plane", kind: "mesh", children: [] },
+    {
+      id: "cat-structure",
+      name: "structure",
+      kind: "category",
+      category: "structure",
+      children: [
+        {
+          id: "obj-building-1",
+          name: "building",
+          kind: "object",
+          category: "structure",
+          objectId: "analysis-001:object:0:0",
+          label: "building",
+          confidence: 0.95,
+          coverage: 0.42,
+          bounds: { x: 0.1, y: 0.2, width: 0.5, height: 0.6 },
+          centroid: { x: 0.35, y: 0.5 },
+          depth: { min: 0.2, max: 0.8, mean: 0.45 },
+          regionIds: ["region-001"],
+          children: [],
+        },
+      ],
+    },
   ],
 };
 
@@ -102,6 +139,46 @@ function makeSceneAnalysisAsset(
     sourceSemanticId: FIXED_ID,
     regions: overrides.regions ?? [SAMPLE_ANALYZED_REGION],
     processingTime: 8,
+  });
+}
+
+const SAMPLE_SCENE_OBJECT: SceneObject = {
+  id: `${FIXED_ID}:object:0:0`,
+  category: "structure",
+  label: "building",
+  regionIds: [`${FIXED_ID}:region:0:0`],
+  confidence: 0.9,
+  coverage: 0.25,
+  bounds: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+  centroid: { x: 0.25, y: 0.4 },
+  depth: { min: 0.1, max: 0.8, mean: 0.45 },
+};
+
+function makeSceneObjectsAsset(
+  overrides: Partial<{
+    id: string;
+    createdAt: string;
+    sourceImageId: string;
+    sourceDepthId: string;
+    sourceSemanticId: string;
+    sourceAnalysisId: string;
+    objects: readonly SceneObject[];
+    processingTime: number;
+    metadata: Record<string, unknown>;
+  }> = {},
+): SceneObjectCollectionAsset {
+  return createSceneObjectCollectionAsset({
+    mimeType: "application/json",
+    dimensions: DIMENSIONS,
+    id: overrides.id ?? FIXED_ID,
+    createdAt: overrides.createdAt ?? FIXED_TIMESTAMP,
+    sourceImageId: overrides.sourceImageId ?? "img-1",
+    sourceDepthId: overrides.sourceDepthId ?? "depth-1",
+    sourceSemanticId: overrides.sourceSemanticId ?? "sem-1",
+    sourceAnalysisId: overrides.sourceAnalysisId ?? "analysis-1",
+    objects: overrides.objects ?? [SAMPLE_SCENE_OBJECT],
+    processingTime: overrides.processingTime ?? 6,
+    metadata: overrides.metadata,
   });
 }
 
@@ -191,6 +268,40 @@ describe("Asset System", () => {
       expect(scene.metadata["nodeCount"]).toBe(3);
     });
 
+    it("createSpatialScene produces a SpatialScene with semantic hierarchy and deep-freezes nodes", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: SEMANTIC_SCENE_ROOT,
+        metadata: { nodeCount: 3, sourceImageId: FIXED_ID },
+      });
+
+      expect(scene.root.kind).toBe("root");
+      const structureNode = scene.root.children.find((c) => c.name === "structure");
+      expect(structureNode).toBeDefined();
+      expect(structureNode?.kind).toBe("category");
+      expect(structureNode?.category).toBe("structure");
+
+      const objNode = structureNode?.children[0];
+      expect(objNode).toBeDefined();
+      expect(objNode?.kind).toBe("object");
+      expect(objNode?.label).toBe("building");
+      expect(objNode?.confidence).toBe(0.95);
+      expect(objNode?.coverage).toBe(0.42);
+      expect(objNode?.bounds).toEqual({ x: 0.1, y: 0.2, width: 0.5, height: 0.6 });
+      expect(objNode?.centroid).toEqual({ x: 0.35, y: 0.5 });
+      expect(objNode?.depth).toEqual({ min: 0.2, max: 0.8, mean: 0.45 });
+      expect(objNode?.regionIds).toEqual(["region-001"]);
+
+      expect(Object.isFrozen(scene.root)).toBe(true);
+      expect(Object.isFrozen(structureNode)).toBe(true);
+      expect(Object.isFrozen(objNode)).toBe(true);
+      expect(Object.isFrozen(objNode?.bounds)).toBe(true);
+      expect(Object.isFrozen(objNode?.centroid)).toBe(true);
+      expect(Object.isFrozen(objNode?.depth)).toBe(true);
+      expect(Object.isFrozen(objNode?.regionIds)).toBe(true);
+    });
+
     it("createSpatialScene extends the transformation chain to scenes", () => {
       const image = createImageAsset({ mimeType: PNG, dimensions: DIMENSIONS, id: FIXED_ID });
       const depth = createDepthAsset({
@@ -247,6 +358,81 @@ describe("Asset System", () => {
       expect(asset.regions).toHaveLength(1);
       expect(asset.regions[0]?.id).toBe(`${FIXED_ID}:region:0:0`);
       expect(asset.processingTime).toBe(8);
+    });
+
+    it("createSceneObjectCollectionAsset produces a SceneObjectCollectionAsset with defaults and lineage", () => {
+      const asset = createSceneObjectCollectionAsset({
+        dimensions: DIMENSIONS,
+        sourceImageId: "img-1",
+        sourceDepthId: "depth-1",
+        sourceSemanticId: "sem-1",
+        sourceAnalysisId: "analysis-1",
+        objects: [SAMPLE_SCENE_OBJECT],
+        processingTime: 5,
+      });
+
+      expect(asset.type).toBe("scene-objects");
+      expect(asset.id).toBeTruthy();
+      expect(asset.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(asset.mimeType).toBe("application/json");
+      expect(asset.metadata).toEqual({});
+      expect(asset.sourceImageId).toBe("img-1");
+      expect(asset.sourceDepthId).toBe("depth-1");
+      expect(asset.sourceSemanticId).toBe("sem-1");
+      expect(asset.sourceAnalysisId).toBe("analysis-1");
+      expect(asset.objectCount).toBe(1);
+      expect(asset.objects).toHaveLength(1);
+      expect(asset.objects[0]?.id).toBe(`${FIXED_ID}:object:0:0`);
+      expect(asset.processingTime).toBe(5);
+    });
+
+    it("createSceneObjectCollectionAsset supports explicit base fields", () => {
+      const asset = makeSceneObjectsAsset({
+        id: "custom-id",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        metadata: { key: "value" },
+      });
+
+      expect(asset.id).toBe("custom-id");
+      expect(asset.createdAt).toBe("2026-01-01T00:00:00.000Z");
+      expect(asset.metadata["key"]).toBe("value");
+    });
+
+    it("createSceneObjectCollectionAsset creates independent copies of nested objects and arrays", () => {
+      const regionIds = ["r1", "r2"];
+      const bounds = { x: 0, y: 0, width: 0.5, height: 0.5 };
+      const centroid = { x: 0.25, y: 0.25 };
+      const depth = { min: 0.1, max: 0.9, mean: 0.5 };
+      const inputObj: SceneObject = {
+        id: "obj-1",
+        category: "terrain",
+        label: "ground",
+        regionIds,
+        confidence: 0.8,
+        coverage: 0.3,
+        bounds,
+        centroid,
+        depth,
+      };
+      const inputObjects = [inputObj];
+
+      const asset = createSceneObjectCollectionAsset({
+        dimensions: { width: 100, height: 100 },
+        sourceImageId: "img-1",
+        sourceDepthId: "depth-1",
+        sourceSemanticId: "sem-1",
+        sourceAnalysisId: "analysis-1",
+        objects: inputObjects,
+        processingTime: 4,
+      });
+
+      expect(asset.objects).not.toBe(inputObjects);
+      expect(asset.objects[0]).not.toBe(inputObj);
+      expect(asset.objects[0]?.regionIds).not.toBe(regionIds);
+      expect(asset.objects[0]?.bounds).not.toBe(bounds);
+      expect(asset.objects[0]?.centroid).not.toBe(centroid);
+      expect(asset.objects[0]?.depth).not.toBe(depth);
+      expect(asset.objects[0]?.regionIds).toEqual(["r1", "r2"]);
     });
   });
 
@@ -361,6 +547,35 @@ describe("Asset System", () => {
       expect(() => {
         // @ts-expect-error -- verifying runtime immutability
         asset.regions[0].bounds.x = 0.99;
+      }).toThrow(TypeError);
+    });
+
+    it("deeply freezes a SceneObjectCollectionAsset and nested object records", () => {
+      const asset = makeSceneObjectsAsset();
+
+      expect(Object.isFrozen(asset)).toBe(true);
+      expect(Object.isFrozen(asset.dimensions)).toBe(true);
+      expect(Object.isFrozen(asset.metadata)).toBe(true);
+      expect(Object.isFrozen(asset.objects)).toBe(true);
+      expect(Object.isFrozen(asset.objects[0])).toBe(true);
+      expect(Object.isFrozen(asset.objects[0]?.regionIds)).toBe(true);
+      expect(Object.isFrozen(asset.objects[0]?.bounds)).toBe(true);
+      expect(Object.isFrozen(asset.objects[0]?.centroid)).toBe(true);
+      expect(Object.isFrozen(asset.objects[0]?.depth)).toBe(true);
+    });
+
+    it("rejects mutation of scene object fields in strict mode", () => {
+      "use strict";
+      const asset = makeSceneObjectsAsset();
+
+      expect(() => {
+        // @ts-expect-error -- verifying runtime immutability
+        asset.objects[0].label = "tampered";
+      }).toThrow(TypeError);
+
+      expect(() => {
+        // @ts-expect-error -- verifying runtime immutability
+        asset.objects[0].bounds.x = 0.99;
       }).toThrow(TypeError);
     });
   });
@@ -543,6 +758,111 @@ describe("Asset System", () => {
       expect(result.ok && result.data.type).toBe("spatial-scene");
     });
 
+    it("validates a SpatialScene with rich semantic hierarchy", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: SEMANTIC_SCENE_ROOT,
+      });
+      const result = validateAsset(scene);
+
+      expect(result.ok).toBe(true);
+      if (result.ok && result.data.type === "spatial-scene") {
+        expect(result.data.root.children).toHaveLength(2);
+      }
+    });
+
+    it("rejects a SpatialScene with invalid node kind", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          kind: "bogus-kind" as unknown as SpatialSceneNodeKind,
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with invalid node category", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          category: "spaceship" as unknown as SceneObjectCategory,
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with invalid node confidence", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          confidence: 1.5,
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with invalid node coverage", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          coverage: -0.1,
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with invalid node bounds", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          bounds: { x: 0.8, y: 0.8, width: 0.5, height: 0.5 },
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with invalid node depth stats", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          depth: { min: 0.8, max: 0.2, mean: 0.5 },
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
+    it("rejects a SpatialScene with empty node regionIds", () => {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: DIMENSIONS,
+        root: {
+          ...SIMPLE_SCENE_ROOT,
+          regionIds: [],
+        },
+      });
+      const result = validateAsset(scene);
+      expect(expectError(result).message).toMatch(/SpatialSceneNode/);
+    });
+
     it("validates a well-formed SemanticAsset", () => {
       const semantic = makeSemanticAsset();
       const result = validateAsset(semantic);
@@ -634,6 +954,133 @@ describe("Asset System", () => {
       const result = validateAsset({ ...asset, sourceDepthId: "" });
 
       expect(expectError(result).message).toMatch(/sourceDepthId/);
+    });
+
+    it("validates a well-formed populated SceneObjectCollectionAsset", () => {
+      const asset = makeSceneObjectsAsset();
+      const result = validateAsset(asset);
+
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.data.type).toBe("scene-objects");
+    });
+
+    it("validates an empty SceneObjectCollectionAsset", () => {
+      const asset = makeSceneObjectsAsset({ objects: [] });
+      const result = validateAsset(asset);
+
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.data.type).toBe("scene-objects");
+    });
+
+    it("accepts all valid SceneObjectCategory values", () => {
+      const categories: readonly SceneObjectCategory[] = [
+        "structure",
+        "terrain",
+        "vegetation",
+        "water",
+        "infrastructure",
+        "sky",
+        "unknown",
+      ];
+
+      for (const [i, category] of categories.entries()) {
+        const obj: SceneObject = {
+          ...SAMPLE_SCENE_OBJECT,
+          id: `obj-${String(i)}`,
+          category,
+        };
+        const asset = makeSceneObjectsAsset({ objects: [obj] });
+        const result = validateAsset(asset);
+        expect(result.ok).toBe(true);
+      }
+    });
+
+    it("rejects a SceneObjectCollectionAsset with invalid category", () => {
+      const badObj = { ...SAMPLE_SCENE_OBJECT, category: "alien" };
+      const asset = makeSceneObjectsAsset({
+        objects: [badObj as unknown as SceneObject],
+      });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with duplicate object ids", () => {
+      const obj1: SceneObject = { ...SAMPLE_SCENE_OBJECT, id: "duplicate-id" };
+      const obj2: SceneObject = { ...SAMPLE_SCENE_OBJECT, id: "duplicate-id" };
+      const asset = makeSceneObjectsAsset({ objects: [obj1, obj2] });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/duplicate ids/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with empty regionIds", () => {
+      const badObj = { ...SAMPLE_SCENE_OBJECT, regionIds: [] };
+      const asset = makeSceneObjectsAsset({ objects: [badObj] });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with duplicate regionIds within an object", () => {
+      const badObj = { ...SAMPLE_SCENE_OBJECT, regionIds: ["reg-1", "reg-1"] };
+      const asset = makeSceneObjectsAsset({ objects: [badObj] });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with invalid bounds", () => {
+      const badObj = {
+        ...SAMPLE_SCENE_OBJECT,
+        bounds: { x: 0.8, y: 0.8, width: 0.5, height: 0.5 },
+      };
+      const asset = makeSceneObjectsAsset({ objects: [badObj] });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with invalid confidence or coverage", () => {
+      const badConf = { ...SAMPLE_SCENE_OBJECT, confidence: 1.5 };
+      const result1 = validateAsset(makeSceneObjectsAsset({ objects: [badConf] }));
+      expect(expectError(result1).message).toMatch(/objects/);
+
+      const badCov = { ...SAMPLE_SCENE_OBJECT, coverage: -0.1 };
+      const result2 = validateAsset(makeSceneObjectsAsset({ objects: [badCov] }));
+      expect(expectError(result2).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with invalid depth statistics", () => {
+      const badDepth = {
+        ...SAMPLE_SCENE_OBJECT,
+        depth: { min: 0.9, max: 0.1, mean: 0.5 },
+      };
+      const asset = makeSceneObjectsAsset({ objects: [badDepth] });
+      const result = validateAsset(asset);
+
+      expect(expectError(result).message).toMatch(/objects/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with mismatched objectCount", () => {
+      const asset = makeSceneObjectsAsset();
+      const result = validateAsset({ ...asset, objectCount: 42 });
+
+      expect(expectError(result).message).toMatch(/objectCount/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with negative processingTime", () => {
+      const asset = makeSceneObjectsAsset();
+      const result = validateAsset({ ...asset, processingTime: -1 });
+
+      expect(expectError(result).message).toMatch(/processingTime/);
+    });
+
+    it("rejects a SceneObjectCollectionAsset with empty lineage id", () => {
+      const asset = makeSceneObjectsAsset();
+      const result = validateAsset({ ...asset, sourceAnalysisId: "" });
+
+      expect(expectError(result).message).toMatch(/sourceAnalysisId/);
     });
   });
 
@@ -762,6 +1209,29 @@ describe("Asset System", () => {
         expect(restored.regionCount).toBe(1);
         expect(restored.regions[0]?.label).toBe("building");
         expect(Object.isFrozen(restored.regions[0]?.bounds)).toBe(true);
+      }
+    });
+
+    it("round-trips a SceneObjectCollectionAsset through JSON", () => {
+      const asset = makeSceneObjectsAsset();
+      const json = serializeAsset(asset);
+      const result = deserializeAsset(json);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error("expected success");
+      const restored = result.data;
+      expect(restored.type).toBe("scene-objects");
+      expect(restored.id).toBe(FIXED_ID);
+      if (restored.type === "scene-objects") {
+        expect(restored.objectCount).toBe(1);
+        expect(restored.objects[0]?.label).toBe("building");
+        expect(restored.objects[0]?.category).toBe("structure");
+        expect(restored.objects[0]?.regionIds).toEqual([`${FIXED_ID}:region:0:0`]);
+        expect(Object.isFrozen(restored.objects[0])).toBe(true);
+        expect(Object.isFrozen(restored.objects[0]?.bounds)).toBe(true);
+        expect(Object.isFrozen(restored.objects[0]?.centroid)).toBe(true);
+        expect(Object.isFrozen(restored.objects[0]?.depth)).toBe(true);
+        expect(Object.isFrozen(restored.objects[0]?.regionIds)).toBe(true);
       }
     });
   });

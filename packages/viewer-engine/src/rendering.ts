@@ -11,6 +11,11 @@ import {
   ACESFilmicToneMapping,
   PCFSoftShadowMap,
   Texture,
+  DataTexture,
+  RedFormat,
+  FloatType,
+  LinearFilter,
+  Vector2,
   type ToneMapping,
 } from "three";
 
@@ -57,12 +62,30 @@ export interface PerformanceDiagnostics {
   renderLoopActive: boolean;
 }
 
+export interface DepthShaderOptions {
+  depthMap?: Texture | null;
+  verticalScale?: number;
+  edgeThreshold?: number;
+  discardEdges?: boolean;
+  gpuDisplacement?: boolean;
+  wireframe?: boolean;
+}
+
+export interface DepthShaderDiagnostics {
+  edgeDiscardEnabled: boolean;
+  edgeThreshold: number;
+  gpuDisplacementEnabled: boolean;
+  hasDepthTexture: boolean;
+}
+
 export interface ViewerDiagnostics {
   renderer: RendererSettings;
   lighting: LightingConfig;
   shadowsEnabled: boolean;
   camera: CameraDiagnostics | null;
   performance: PerformanceDiagnostics | null;
+  depthShader?: DepthShaderDiagnostics | null;
+  selectedObjectId?: string | null;
 }
 
 export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
@@ -225,15 +248,185 @@ export function loadSceneTexture(url: string): Promise<Texture> {
   });
 }
 
-export function createMeshMaterial(texture: Texture | null): MeshStandardMaterial {
-  return new MeshStandardMaterial({
+function resolveTexelSize(depthMap: Texture | null): Vector2 {
+  if (!depthMap) return new Vector2(1 / 512, 1 / 512);
+  const img = depthMap.image as { width?: unknown; height?: unknown } | null | undefined;
+  const w = typeof img?.width === "number" && img.width > 0 ? img.width : 512;
+  const h = typeof img?.height === "number" && img.height > 0 ? img.height : 512;
+  return new Vector2(1 / w, 1 / h);
+}
+
+/**
+ * Create a 32-bit floating-point single-channel depth DataTexture from normalized depth data.
+ * Flips vertically so that row 0 (top of image) aligns with WebGL UV (v = 1.0).
+ */
+export function createDepthDataTexture(
+  depthData: Float32Array,
+  width: number,
+  height: number,
+): DataTexture {
+  if (depthData.length === 0 || width <= 0 || height <= 0) {
+    return new DataTexture(new Float32Array([0.5]), 1, 1, RedFormat, FloatType);
+  }
+
+  // ponytail: flip vertically so row 0 (top) maps to WebGL v = 1.0 (standard UV top)
+  const flipped = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * width;
+    const dstRow = (height - 1 - y) * width;
+    flipped.set(depthData.subarray(srcRow, srcRow + width), dstRow);
+  }
+
+  const texture = new DataTexture(flipped, width, height, RedFormat, FloatType);
+  texture.minFilter = LinearFilter;
+  texture.magFilter = LinearFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export function createMeshMaterial(
+  texture: Texture | null,
+  options?: DepthShaderOptions,
+): MeshStandardMaterial {
+  const mat = new MeshStandardMaterial({
     map: texture,
     color: texture ? new Color(0xffffff) : new Color(0x8b5cf6),
     roughness: 0.92,
     metalness: 0.0,
     flatShading: false,
     side: 2,
+    wireframe: options?.wireframe ?? false,
   });
+
+  const depthMap = options?.depthMap ?? null;
+  const verticalScale = options?.verticalScale ?? 0.65;
+  const edgeThreshold = options?.edgeThreshold ?? 0.05;
+  const discardEdges = options?.discardEdges !== false;
+  const gpuDisplacement = options?.gpuDisplacement ?? false;
+
+  if (depthMap || discardEdges) {
+    const uniforms = {
+      uDepthMap: { value: depthMap },
+      uVerticalScale: { value: verticalScale },
+      uEdgeThreshold: { value: edgeThreshold },
+      uEdgeDiscardEnabled: { value: discardEdges ? 1.0 : 0.0 },
+      uGpuDisplacementEnabled: { value: gpuDisplacement ? 1.0 : 0.0 },
+      uTexelSize: {
+        value: resolveTexelSize(depthMap),
+      },
+    };
+
+    mat.userData["depthUniforms"] = uniforms;
+
+    mat.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, uniforms);
+      mat.userData["shader"] = shader;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <common>",
+        `#include <common>
+#ifdef USE_DEPTH_SHADER
+uniform sampler2D uDepthMap;
+uniform float uVerticalScale;
+uniform vec2 uTexelSize;
+uniform float uGpuDisplacementEnabled;
+varying float vDisplacedDepth;
+varying vec2 vDepthUv;
+#endif
+`,
+      );
+
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+#ifdef USE_DEPTH_SHADER
+vDepthUv = uv;
+#ifdef HAS_DEPTH_MAP
+float sampledDepth = texture2D(uDepthMap, uv).r;
+vDisplacedDepth = sampledDepth;
+if (uGpuDisplacementEnabled > 0.5) {
+  transformed.z += (sampledDepth - 0.5) * uVerticalScale;
+}
+#else
+vDisplacedDepth = position.z / max(uVerticalScale, 0.001) + 0.5;
+#endif
+#endif
+`,
+      );
+
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <beginnormal_vertex>",
+        `#include <beginnormal_vertex>
+#ifdef USE_DEPTH_SHADER
+#ifdef HAS_DEPTH_MAP
+if (uGpuDisplacementEnabled > 0.5) {
+  float dR = texture2D(uDepthMap, uv + vec2(uTexelSize.x, 0.0)).r;
+  float dL = texture2D(uDepthMap, uv - vec2(uTexelSize.x, 0.0)).r;
+  float dU = texture2D(uDepthMap, uv + vec2(0.0, uTexelSize.y)).r;
+  float dD = texture2D(uDepthMap, uv - vec2(0.0, uTexelSize.y)).r;
+  objectNormal = normalize(vec3(
+    (dL - dR) * uVerticalScale,
+    (dD - dU) * uVerticalScale,
+    2.0 * max(uTexelSize.x, uTexelSize.y)
+  ));
+}
+#endif
+#endif
+`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <common>",
+        `#include <common>
+#ifdef USE_DEPTH_SHADER
+uniform sampler2D uDepthMap;
+uniform float uEdgeThreshold;
+uniform float uEdgeDiscardEnabled;
+uniform vec2 uTexelSize;
+varying float vDisplacedDepth;
+varying vec2 vDepthUv;
+#endif
+`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+#ifdef USE_DEPTH_SHADER
+if (uEdgeDiscardEnabled > 0.5) {
+  float dDepth = length(vec2(dFdx(vDisplacedDepth), dFdy(vDisplacedDepth)));
+  #ifdef HAS_DEPTH_MAP
+  float dR = texture2D(uDepthMap, vDepthUv + vec2(uTexelSize.x, 0.0)).r;
+  float dL = texture2D(uDepthMap, vDepthUv - vec2(uTexelSize.x, 0.0)).r;
+  float dU = texture2D(uDepthMap, vDepthUv + vec2(0.0, uTexelSize.y)).r;
+  float dD = texture2D(uDepthMap, vDepthUv - vec2(0.0, uTexelSize.y)).r;
+  float maxTexelDiff = max(max(abs(vDisplacedDepth - dR), abs(vDisplacedDepth - dL)), max(abs(vDisplacedDepth - dU), abs(vDisplacedDepth - dD)));
+  if (dDepth > uEdgeThreshold || maxTexelDiff > uEdgeThreshold * 2.0) {
+    discard;
+  }
+  #else
+  if (dDepth > uEdgeThreshold) {
+    discard;
+  }
+  #endif
+}
+#endif
+`,
+      );
+    };
+
+    mat.defines = {
+      ...mat.defines,
+      USE_DEPTH_SHADER: "",
+      ...(depthMap ? { HAS_DEPTH_MAP: "" } : {}),
+    };
+
+    mat.customProgramCacheKey = () =>
+      `atlas-depth:${depthMap ? "1" : "0"}:${gpuDisplacement ? "1" : "0"}:${discardEdges ? "1" : "0"}`;
+  }
+
+  return mat;
 }
 
 export function formatToneMapping(toneMapping: ToneMapping): string {

@@ -18,6 +18,9 @@ import type {
   ProcessedImageAsset,
   SceneAnalysisAsset,
   SceneAnalysisAssetInitOptions,
+  SceneObject,
+  SceneObjectCollectionAsset,
+  SceneObjectCollectionAssetInitOptions,
   SemanticAsset,
   SemanticAssetInitOptions,
   SemanticMask,
@@ -45,6 +48,7 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
     root?: SpatialSceneNode;
     masks?: SemanticMask;
     regions?: readonly AnalyzedSemanticRegion[];
+    objects?: readonly SceneObject[];
   };
   const meta = obj.metadata;
   if (meta && typeof meta === "object") {
@@ -66,7 +70,23 @@ function freezeAsset<T extends object>(asset: T): Readonly<T> {
   if (regions && Array.isArray(regions)) {
     freezeAnalyzedRegions(regions);
   }
+  const objects = obj.objects;
+  if (objects && Array.isArray(objects)) {
+    freezeSceneObjects(objects);
+  }
   return Object.freeze(asset);
+}
+
+/** Deep-freeze scene objects and every nested regionIds/bounds/centroid/depth record. */
+function freezeSceneObjects(objects: readonly SceneObject[]): void {
+  for (const obj of objects) {
+    Object.freeze(obj.regionIds);
+    Object.freeze(obj.bounds);
+    Object.freeze(obj.centroid);
+    Object.freeze(obj.depth);
+    Object.freeze(obj);
+  }
+  Object.freeze(objects);
 }
 
 /** Deep-freeze analyzed regions and every nested bounds/centroid/depth record. */
@@ -211,12 +231,69 @@ export function createSceneAnalysisAsset(
 }
 
 /**
+ * Create an immutable {@link SceneObjectCollectionAsset}.
+ *
+ * Independent copies of objects, regionIds, bounds, centroid, and depth are
+ * made and deep-frozen. `objectCount` is derived from `objects.length`.
+ */
+export function createSceneObjectCollectionAsset(
+  options: SceneObjectCollectionAssetInitOptions,
+): SceneObjectCollectionAsset {
+  const base = buildBaseFields({
+    ...options,
+    mimeType: options.mimeType ?? "application/json",
+  });
+  const objects = Object.freeze(
+    options.objects.map((obj) =>
+      Object.freeze({
+        id: obj.id,
+        category: obj.category,
+        label: obj.label,
+        regionIds: Object.freeze([...obj.regionIds]),
+        confidence: obj.confidence,
+        coverage: obj.coverage,
+        bounds: Object.freeze({ ...obj.bounds }),
+        centroid: Object.freeze({ ...obj.centroid }),
+        depth: Object.freeze({ ...obj.depth }),
+      }),
+    ),
+  );
+  return freezeAsset<SceneObjectCollectionAsset>({
+    ...base,
+    type: "scene-objects",
+    dimensions: Object.freeze({ ...options.dimensions }),
+    sourceImageId: options.sourceImageId,
+    sourceDepthId: options.sourceDepthId,
+    sourceSemanticId: options.sourceSemanticId,
+    sourceAnalysisId: options.sourceAnalysisId,
+    objects,
+    objectCount: objects.length,
+    processingTime: options.processingTime,
+  });
+}
+
+/**
  * Deep-freeze a scene-graph node and all its descendants, enforcing the
  * immutability contract of {@link SpatialScene} without a deep-freeze library.
  */
 function freezeSceneNode(node: SpatialSceneNode): void {
   for (const child of node.children) {
     freezeSceneNode(child);
+  }
+  if (Array.isArray(node.children)) {
+    Object.freeze(node.children);
+  }
+  if (node.bounds) {
+    Object.freeze(node.bounds);
+  }
+  if (node.centroid) {
+    Object.freeze(node.centroid);
+  }
+  if (node.depth) {
+    Object.freeze(node.depth);
+  }
+  if (node.regionIds && Array.isArray(node.regionIds)) {
+    Object.freeze(node.regionIds);
   }
   Object.freeze(node);
 }

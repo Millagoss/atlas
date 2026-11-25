@@ -16,7 +16,13 @@
  * intentionally NOT implemented yet.
  */
 export type AssetType =
-  "image" | "processed-image" | "depth" | "semantic" | "scene-analysis" | "spatial-scene";
+  | "image"
+  | "processed-image"
+  | "depth"
+  | "semantic"
+  | "scene-analysis"
+  | "scene-objects"
+  | "spatial-scene";
 
 /**
  * Free-form metadata record. This is the extension point pipeline stages use to
@@ -225,6 +231,65 @@ export interface SceneAnalysisAsset extends Asset {
   readonly processingTime: number;
 }
 
+/** Stable model-independent Atlas category for logical scene objects. */
+export type SceneObjectCategory =
+  "structure" | "terrain" | "vegetation" | "water" | "infrastructure" | "sky" | "unknown";
+
+/**
+ * Product-facing logical entity referencing one or more analyzed regions.
+ *
+ * Captures model-independent classification, geometry, confidence, and depth
+ * statistics without any rendering or scene graph concerns.
+ */
+export interface SceneObject {
+  /** Deterministic object identifier. */
+  readonly id: string;
+  /** Normalized Atlas category. */
+  readonly category: SceneObjectCategory;
+  /** Human-readable class label. */
+  readonly label: string;
+  /** Source region ids referenced by this object. */
+  readonly regionIds: readonly string[];
+  /** Overall confidence (0–1). */
+  readonly confidence: number;
+  /** Fraction of the source image covered by this object (0–1). */
+  readonly coverage: number;
+  /** Normalized axis-aligned bounds of the object. */
+  readonly bounds: NormalizedBounds2D;
+  /** Normalized centroid of the object. */
+  readonly centroid: NormalizedPoint2D;
+  /** Normalized depth statistics fused from the source regions. */
+  readonly depth: RegionDepthStatistics;
+}
+
+/**
+ * Canonical Scene Object model collection produced by object assembly.
+ *
+ * Logical layer between analyzed semantic regions and spatial-scene construction.
+ */
+export interface SceneObjectCollectionAsset extends Asset {
+  readonly type: "scene-objects";
+  /** Dimensions matching the source image / semantic / depth maps. */
+  readonly dimensions: Dimensions;
+  /** Id of the source image. */
+  readonly sourceImageId: string;
+  /** Id of the source depth asset. */
+  readonly sourceDepthId: string;
+  /** Id of the source semantic asset. */
+  readonly sourceSemanticId: string;
+  /** Id of the source scene-analysis asset. */
+  readonly sourceAnalysisId: string;
+  /** Assembled scene objects. */
+  readonly objects: readonly SceneObject[];
+  /** Number of objects (must equal `objects.length`). */
+  readonly objectCount: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
+/** Classification of a node's structural role in the scene graph. */
+export type SpatialSceneNodeKind = "root" | "mesh" | "category" | "object" | "group";
+
 /** A single node in a {@link SpatialScene} scene graph. */
 export interface SpatialSceneNode {
   /** Stable node identifier (UUID). */
@@ -233,6 +298,26 @@ export interface SpatialSceneNode {
   readonly name: string;
   /** Child nodes, in render order. */
   readonly children: readonly SpatialSceneNode[];
+  /** Structural role of this node. */
+  readonly kind?: SpatialSceneNodeKind;
+  /** Normalized Atlas category if this node represents or groups an object category. */
+  readonly category?: SceneObjectCategory;
+  /** Associated SceneObject identifier if this node represents a logical object. */
+  readonly objectId?: string;
+  /** Human-readable class or object label. */
+  readonly label?: string;
+  /** Normalized axis-aligned bounds of the object in image space. */
+  readonly bounds?: NormalizedBounds2D;
+  /** Normalized centroid of the object. */
+  readonly centroid?: NormalizedPoint2D;
+  /** Depth statistics for the region/object. */
+  readonly depth?: RegionDepthStatistics;
+  /** Detection or classification confidence (0–1). */
+  readonly confidence?: number;
+  /** Area coverage fraction (0–1). */
+  readonly coverage?: number;
+  /** Referenced semantic region ids. */
+  readonly regionIds?: readonly string[];
 }
 
 /**
@@ -258,7 +343,13 @@ export interface SpatialScene extends Asset {
  * compiler tracks the full set of supported assets.
  */
 export type AnyAsset =
-  ImageAsset | ProcessedImageAsset | DepthAsset | SemanticAsset | SceneAnalysisAsset | SpatialScene;
+  | ImageAsset
+  | ProcessedImageAsset
+  | DepthAsset
+  | SemanticAsset
+  | SceneAnalysisAsset
+  | SceneObjectCollectionAsset
+  | SpatialScene;
 
 /**
  * Shared input options for asset factories. `id` and `createdAt` default to a
@@ -307,6 +398,27 @@ export interface SceneAnalysisAssetInitOptions extends DimensionedAssetInitOptio
   readonly sourceSemanticId: string;
   /** Connected semantic regions. */
   readonly regions: readonly AnalyzedSemanticRegion[];
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
+/** Input options for {@link SceneObjectCollectionAsset}. */
+export interface SceneObjectCollectionAssetInitOptions extends Omit<
+  DimensionedAssetInitOptions,
+  "mimeType"
+> {
+  /** Media type of the underlying data. Defaults to `"application/json"`. */
+  readonly mimeType?: string;
+  /** Id of the source image. */
+  readonly sourceImageId: string;
+  /** Id of the source depth asset. */
+  readonly sourceDepthId: string;
+  /** Id of the source semantic asset. */
+  readonly sourceSemanticId: string;
+  /** Id of the source scene-analysis asset. */
+  readonly sourceAnalysisId: string;
+  /** Assembled scene objects. */
+  readonly objects: readonly SceneObject[];
   /** Wall-clock processing time in milliseconds. */
   readonly processingTime: number;
 }

@@ -46,8 +46,31 @@ vi.mock("three", () => ({
   TextureLoader: vi.fn().mockImplementation(() => ({
     loadAsync: vi.fn().mockResolvedValue({ colorSpace: "" }),
   })),
-  MeshStandardMaterial: vi.fn().mockImplementation((opts: unknown) => opts),
+  MeshStandardMaterial: vi.fn().mockImplementation((opts: unknown) => ({
+    ...(typeof opts === "object" && opts !== null ? opts : {}),
+    userData: {},
+    defines: {},
+    dispose: vi.fn(),
+  })),
   Color: vi.fn().mockImplementation((c: number) => ({ c })),
+  DataTexture: vi
+    .fn()
+    .mockImplementation(
+      (data: unknown, width: number, height: number, format: number, type: number) => ({
+        image: { data, width, height },
+        format,
+        type,
+        minFilter: 0,
+        magFilter: 0,
+        generateMipmaps: true,
+        needsUpdate: false,
+        dispose: vi.fn(),
+      }),
+    ),
+  RedFormat: 1028,
+  FloatType: 1015,
+  LinearFilter: 1006,
+  Vector2: vi.fn().mockImplementation((x?: number, y?: number) => ({ x: x ?? 0, y: y ?? 0 })),
 }));
 
 import {
@@ -58,6 +81,7 @@ import {
   setupLighting,
   configureShadows,
   createMeshMaterial,
+  createDepthDataTexture,
   formatToneMapping,
 } from "../rendering.js";
 import { Scene, WebGLRenderer, DirectionalLight, ACESFilmicToneMapping } from "three";
@@ -149,6 +173,47 @@ describe("rendering", () => {
     const material = createMeshMaterial(null);
     expect(material.map).toBeNull();
     expect(material.metalness).toBe(0);
+  });
+
+  it("createMeshMaterial attaches depth uniforms and onBeforeCompile when depthMap is provided", () => {
+    const depthTexture = { image: { width: 256, height: 256 } } as never;
+    const material = createMeshMaterial(null, {
+      depthMap: depthTexture,
+      edgeThreshold: 0.08,
+      discardEdges: true,
+      gpuDisplacement: true,
+      verticalScale: 0.5,
+    });
+    const depthUniforms = material.userData["depthUniforms"] as Record<string, { value: unknown }>;
+    expect(depthUniforms).toBeDefined();
+    expect(depthUniforms["uDepthMap"]?.value).toBe(depthTexture);
+    expect(depthUniforms["uEdgeThreshold"]?.value).toBe(0.08);
+    expect(depthUniforms["uEdgeDiscardEnabled"]?.value).toBe(1.0);
+    expect(depthUniforms["uGpuDisplacementEnabled"]?.value).toBe(1.0);
+    expect(depthUniforms["uVerticalScale"]?.value).toBe(0.5);
+    expect(typeof material.onBeforeCompile).toBe("function");
+    expect(material.defines["USE_DEPTH_SHADER"]).toBe("");
+    expect(material.defines["HAS_DEPTH_MAP"]).toBe("");
+  });
+
+  it("createDepthDataTexture flips Y coordinate and sets linear filtering", () => {
+    // 2x2 buffer: top row [0.1, 0.2], bottom row [0.8, 0.9]
+    const data = new Float32Array([0.1, 0.2, 0.8, 0.9]);
+    const texture = createDepthDataTexture(data, 2, 2);
+
+    expect(texture.image.width).toBe(2);
+    expect(texture.image.height).toBe(2);
+    expect(texture.minFilter).toBe(1006); // LinearFilter
+    expect(texture.magFilter).toBe(1006);
+    expect(texture.generateMipmaps).toBe(false);
+    expect(texture.needsUpdate).toBe(true);
+
+    // After Y flip, row 0 in WebGL space should be the bottom row from source [0.8, 0.9]
+    const flipped = texture.image.data as unknown as Float32Array;
+    expect(flipped[0]).toBeCloseTo(0.8);
+    expect(flipped[1]).toBeCloseTo(0.9);
+    expect(flipped[2]).toBeCloseTo(0.1);
+    expect(flipped[3]).toBeCloseTo(0.2);
   });
 
   it("formatToneMapping labels ACES Filmic", () => {

@@ -3,10 +3,12 @@ import { createSceneBuilder, type SpatialSceneBuilder } from "../index.js";
 import {
   createImageAsset,
   createDepthAsset,
+  createSceneObjectCollectionAsset,
   validateAsset,
   type Dimensions,
   type ImageAsset,
   type DepthAsset,
+  type SceneObjectCollectionAsset,
 } from "@atlas/shared";
 import { createFlatDepthBuffer } from "../mesh.js";
 
@@ -57,6 +59,52 @@ function makeVariedDepth(
       meanDepth: 0.5,
       normalizedDepth: createVariedDepthBuffer(dimensions),
     },
+  });
+}
+
+function makeSceneObjects(): SceneObjectCollectionAsset {
+  return createSceneObjectCollectionAsset({
+    dimensions: DIMS,
+    sourceImageId: "img-001",
+    sourceDepthId: "depth-001",
+    sourceSemanticId: "semantic-001",
+    sourceAnalysisId: "analysis-001",
+    processingTime: 15,
+    objects: [
+      {
+        id: "analysis-001:object:0:0",
+        category: "structure",
+        label: "building",
+        regionIds: ["analysis-001:region:0:0"],
+        confidence: 0.92,
+        coverage: 0.35,
+        bounds: { x: 0.1, y: 0.1, width: 0.4, height: 0.5 },
+        centroid: { x: 0.3, y: 0.35 },
+        depth: { min: 0.2, max: 0.6, mean: 0.4 },
+      },
+      {
+        id: "analysis-001:object:1:0",
+        category: "terrain",
+        label: "ground",
+        regionIds: ["analysis-001:region:1:0"],
+        confidence: 0.88,
+        coverage: 0.25,
+        bounds: { x: 0.0, y: 0.6, width: 1.0, height: 0.4 },
+        centroid: { x: 0.5, y: 0.8 },
+        depth: { min: 0.5, max: 0.9, mean: 0.7 },
+      },
+      {
+        id: "analysis-001:object:0:1",
+        category: "structure",
+        label: "shed",
+        regionIds: ["analysis-001:region:0:1"],
+        confidence: 0.85,
+        coverage: 0.1,
+        bounds: { x: 0.6, y: 0.2, width: 0.2, height: 0.3 },
+        centroid: { x: 0.7, y: 0.35 },
+        depth: { min: 0.3, max: 0.5, mean: 0.4 },
+      },
+    ],
   });
 }
 
@@ -329,5 +377,100 @@ describe("Multi-layer scene generation", () => {
     expect(Object.isFrozen(scene)).toBe(true);
     expect(Object.isFrozen(scene.root)).toBe(true);
     expect(Object.isFrozen(scene.metadata)).toBe(true);
+  });
+
+  describe("Semantic Scene Graph Integration (P3.4)", () => {
+    it("builds a scene graph with category and object nodes when sceneObjects is supplied", async () => {
+      const builder = createSceneBuilder();
+      const image = makeImage();
+      const depth = makeVariedDepth();
+      const sceneObjects = makeSceneObjects();
+
+      const scene = await builder.build(image, depth, sceneObjects);
+
+      expect(scene.metadata["hasSemanticSceneGraph"]).toBe(true);
+      expect(scene.metadata["semanticObjectCount"]).toBe(3);
+      expect(scene.metadata["semanticCategoryCount"]).toBe(2);
+      expect(scene.metadata["sourceAnalysisId"]).toBe("analysis-001");
+      expect(scene.metadata["sourceSemanticId"]).toBe("semantic-001");
+
+      // Root should have image-plane, layer nodes, plus category nodes
+      const categoryNodes = scene.root.children.filter((n) => n.kind === "category");
+      expect(categoryNodes).toHaveLength(2);
+
+      const structureCategory = categoryNodes.find((n) => n.name === "structure");
+      expect(structureCategory).toBeDefined();
+      expect(structureCategory?.category).toBe("structure");
+      expect(structureCategory?.children).toHaveLength(2);
+
+      const buildingObj = structureCategory?.children.find((n) => n.name === "building");
+      expect(buildingObj).toBeDefined();
+      expect(buildingObj?.kind).toBe("object");
+      expect(buildingObj?.category).toBe("structure");
+      expect(buildingObj?.objectId).toBe("analysis-001:object:0:0");
+      expect(buildingObj?.label).toBe("building");
+      expect(buildingObj?.confidence).toBe(0.92);
+      expect(buildingObj?.coverage).toBe(0.35);
+      expect(buildingObj?.bounds).toEqual({ x: 0.1, y: 0.1, width: 0.4, height: 0.5 });
+      expect(buildingObj?.centroid).toEqual({ x: 0.3, y: 0.35 });
+      expect(buildingObj?.depth).toEqual({ min: 0.2, max: 0.6, mean: 0.4 });
+      expect(buildingObj?.regionIds).toEqual(["analysis-001:region:0:0"]);
+
+      const shedObj = structureCategory?.children.find((n) => n.name === "shed");
+      expect(shedObj).toBeDefined();
+      expect(shedObj?.objectId).toBe("analysis-001:object:0:1");
+
+      const terrainCategory = categoryNodes.find((n) => n.name === "terrain");
+      expect(terrainCategory).toBeDefined();
+      expect(terrainCategory?.children).toHaveLength(1);
+      expect(terrainCategory?.children[0]?.label).toBe("ground");
+
+      // Verify nodeCount in metadata includes root + visual meshes + categories + objects
+      // root (1) + image-plane (1) + layers (3) + categories (2) + objects (3) = 10
+      expect(scene.metadata["nodeCount"]).toBe(scene.root.children.length + 1 + 3); // 1 root + (image-plane + 3 layers + 2 categories = 6) + 3 child objects = 10
+    });
+
+    it("builds a single-layer scene graph with semantic nodes when multiLayer is false", async () => {
+      const builder = createSceneBuilder({ multiLayer: false });
+      const image = makeImage();
+      const depth = makeDepth();
+      const sceneObjects = makeSceneObjects();
+
+      const scene = await builder.build(image, depth, sceneObjects);
+
+      expect(scene.metadata["hasSemanticSceneGraph"]).toBe(true);
+      expect(scene.metadata["semanticObjectCount"]).toBe(3);
+      expect(scene.metadata["semanticCategoryCount"]).toBe(2);
+
+      const meshNodes = scene.root.children.filter((n) => n.kind === "mesh");
+      expect(meshNodes.map((n) => n.name)).toEqual(["image-plane", "depth-field"]);
+
+      const categoryNodes = scene.root.children.filter((n) => n.kind === "category");
+      expect(categoryNodes).toHaveLength(2);
+    });
+
+    it("produces validatable and frozen scene when sceneObjects is supplied", async () => {
+      const builder = createSceneBuilder();
+      const scene = await builder.build(makeImage(), makeVariedDepth(), makeSceneObjects());
+
+      const result = validateAsset(scene);
+      expect(result.ok).toBe(true);
+
+      expect(Object.isFrozen(scene)).toBe(true);
+      expect(Object.isFrozen(scene.root)).toBe(true);
+      const catNode = scene.root.children.find((n) => n.kind === "category");
+      expect(Object.isFrozen(catNode)).toBe(true);
+      expect(Object.isFrozen(catNode?.children[0])).toBe(true);
+      expect(Object.isFrozen(catNode?.children[0]?.bounds)).toBe(true);
+    });
+
+    it("sets hasSemanticSceneGraph to false when sceneObjects is omitted", async () => {
+      const builder = createSceneBuilder();
+      const scene = await builder.build(makeImage(), makeVariedDepth());
+
+      expect(scene.metadata["hasSemanticSceneGraph"]).toBe(false);
+      expect(scene.metadata["semanticObjectCount"]).toBeUndefined();
+      expect(scene.root.children.some((n) => n.kind === "category")).toBe(false);
+    });
   });
 });

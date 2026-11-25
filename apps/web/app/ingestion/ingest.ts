@@ -16,6 +16,7 @@ import {
   type DepthAsset,
   type ImageAsset,
   type SceneAnalysisAsset,
+  type SceneObjectCollectionAsset,
   type SemanticAsset,
   type SpatialScene,
 } from "@atlas/shared";
@@ -26,6 +27,7 @@ import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
   SCENE_ANALYSIS_CONTEXT_KEY,
+  SCENE_OBJECTS_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
 } from "./constants.js";
@@ -56,6 +58,7 @@ export interface IngestionSuccess {
   readonly depth: DepthAsset;
   readonly semantic: SemanticAsset;
   readonly analysis: SceneAnalysisAsset;
+  readonly sceneObjects: SceneObjectCollectionAsset;
   readonly scene: SpatialScene;
 }
 
@@ -114,6 +117,7 @@ export async function ingestImage(file: File, deps: IngestionDeps): Promise<Inge
   logger.log("info", "Pipeline Started");
   logger.log("info", "Semantic Generation Started");
   logger.log("info", "Scene Analysis Started");
+  logger.log("info", "Scene Object Assembly Started");
   const result = await pipeline.execute(context);
 
   if (!result.success) {
@@ -125,20 +129,22 @@ export async function ingestImage(file: File, deps: IngestionDeps): Promise<Inge
   const depth = context.get<DepthAsset>(DEPTH_ASSET_CONTEXT_KEY);
   const semantic = context.get<SemanticAsset>(SEMANTIC_ASSET_CONTEXT_KEY);
   const analysis = context.get<SceneAnalysisAsset>(SCENE_ANALYSIS_CONTEXT_KEY);
+  const sceneObjects = context.get<SceneObjectCollectionAsset>(SCENE_OBJECTS_CONTEXT_KEY);
   const scene = context.get<SpatialScene>(SPATIAL_SCENE_CONTEXT_KEY);
 
-  if (!depth || !semantic || !analysis || !scene) {
+  if (!depth || !semantic || !analysis || !sceneObjects || !scene) {
     const message =
-      "Pipeline completed but did not produce a depth, semantic, analysis, or scene asset";
+      "Pipeline completed but did not produce a depth, semantic, analysis, scene-objects, or scene asset";
     logger.log("error", `Pipeline Incomplete: ${message}`);
     return { ok: false, error: { code: "PIPELINE_INCOMPLETE", message } };
   }
 
   // Register every generated first-class asset so a fresh successful ingestion
-  // leaves image + depth + semantic + analysis + scene in the registry.
+  // leaves image + depth + semantic + analysis + scene-objects + scene in the registry.
   registry.register(depth);
   registry.register(semantic);
   registry.register(analysis);
+  registry.register(sceneObjects);
   registry.register(scene);
 
   logger.log("info", `Semantic Generation Completed: ${semantic.id}`);
@@ -147,8 +153,13 @@ export async function ingestImage(file: File, deps: IngestionDeps): Promise<Inge
   logger.log("info", `Scene Analysis Completed: ${analysis.id}`);
   logger.log("info", `Connected Regions: ${String(analysis.regionCount)}`);
   logger.log("info", `Scene Analysis Duration: ${String(analysis.processingTime)}ms`);
+  logger.log("info", `Scene Object Assembly Completed: ${sceneObjects.id}`);
+  logger.log("info", `Object Count: ${String(sceneObjects.objectCount)}`);
+  const categoryCount = new Set(sceneObjects.objects.map((o) => o.category)).size;
+  logger.log("info", `Category Count: ${String(categoryCount)}`);
+  logger.log("info", `Scene Object Assembly Duration: ${String(sceneObjects.processingTime)}ms`);
 
   logger.log("info", `Pipeline Completed (${String(result.completedStages.length)} stages)`);
   logger.log("info", `SpatialScene Created: ${scene.id}`);
-  return { ok: true, data: { asset, previewUrl, depth, semantic, analysis, scene } };
+  return { ok: true, data: { asset, previewUrl, depth, semantic, analysis, sceneObjects, scene } };
 }

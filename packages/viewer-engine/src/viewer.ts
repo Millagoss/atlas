@@ -11,13 +11,17 @@ import {
   AxesHelper,
   LineBasicMaterial,
   LineSegments,
-  type MeshStandardMaterial,
+  Raycaster,
+  Vector2,
+  MeshNormalMaterial,
+  type Material,
   type Object3D,
   type Texture,
 } from "three";
 import type { SpatialScene, SpatialSceneNode } from "@atlas/shared";
 import {
   CameraControls,
+  type CameraPreset,
   type CameraState,
   type NavigationMode,
   type NavigationCallback,
@@ -37,6 +41,7 @@ import {
   disposeSceneBackground,
   loadSceneTexture,
   createMeshMaterial,
+  createDepthDataTexture,
   estimateGpuMemoryMb,
 } from "./rendering.js";
 import {
@@ -51,16 +56,32 @@ import {
 export type ViewerLifecycleEvent =
   "viewer:initialized" | "viewer:scene-loaded" | "viewer:scene-updated" | "viewer:disposed";
 
+export type ViewMode = "textured" | "wireframe" | "normals";
+
+export type ObjectSelectionCallback = (
+  objectId: string | null,
+  node: SpatialSceneNode | null,
+) => void;
+
 export interface ViewerConfig {
   canvas: HTMLCanvasElement;
   /** Show the original image plane (debug only). Default: false */
   showImagePlane?: boolean;
   /** URL for the source image texture applied to displaced meshes. */
   textureUrl?: string;
+  /** Depth texture or raw depth map. */
+  depthTexture?: Texture | null;
+  depthData?: Float32Array | null;
   /** Override default lighting values. */
   lighting?: Partial<LightingConfig>;
   /** Enable debug visualisation (world axes, mesh axes, vertex normals). Default: false */
   debug?: boolean;
+  /** Edge-stretching gradient threshold. Default: 0.05 */
+  edgeThreshold?: number;
+  /** Enable shader-based edge tear discarding. Default: true */
+  discardEdges?: boolean;
+  /** Enable GPU vertex displacement. Default: false */
+  gpuDisplacement?: boolean;
 }
 
 const FPS_SAMPLE_WINDOW = 30;
@@ -74,6 +95,11 @@ export class Viewer {
   private disposed = false;
   private controls: CameraControls | null = null;
   private sceneTexture: Texture | null = null;
+  private depthTexture: Texture | null = null;
+  private depthData: Float32Array | null = null;
+  private edgeThreshold: number;
+  private discardEdges: boolean;
+  private gpuDisplacement: boolean;
   private activeTextureUrl: string | undefined;
   private shadowsEnabled = false;
   private rendererSettings: RendererSettings | null = null;
@@ -86,6 +112,14 @@ export class Viewer {
   private readonly frameTimes: number[] = [];
   private lastFps = 0;
   private lastFrameTimeMs = 0;
+  private currentSpatialScene: SpatialScene | null = null;
+  private selectedObjectId: string | null = null;
+  private selectionHelper: LineSegments | null = null;
+  private readonly selectionListeners = new Set<ObjectSelectionCallback>();
+  private pointerDownPos: { x: number; y: number } | null = null;
+  private viewMode: ViewMode = "textured";
+  private depthScale = 1.0;
+  private verticalScale = 0.65;
 
   private readonly onNavigation: NavigationCallback = () => {
     this.requestRender();
@@ -94,6 +128,11 @@ export class Viewer {
   constructor(private readonly config: ViewerConfig) {
     this.lightingConfig = { ...DEFAULT_LIGHTING_CONFIG, ...config.lighting };
     this.debugEnabled = config.debug ?? false;
+    this.edgeThreshold = config.edgeThreshold ?? 0.05;
+    this.discardEdges = config.discardEdges !== false;
+    this.gpuDisplacement = config.gpuDisplacement ?? false;
+    this.depthTexture = config.depthTexture ?? null;
+    this.depthData = config.depthData ?? null;
   }
 
   get canvas(): HTMLCanvasElement {
@@ -143,6 +182,9 @@ export class Viewer {
     this.controls.addListener(this.onNavigation);
     this.controls.enable();
 
+    this.canvas.addEventListener("pointerdown", this.onPointerDown as EventListener);
+    this.canvas.addEventListener("pointerup", this.onPointerUp as EventListener);
+
     this.lastFrameTime = 0;
     this.requestRender();
     console.log("[Atlas Viewer] Renderer Initialized");
@@ -165,12 +207,55 @@ export class Viewer {
   }
 
   private setScene(spatialScene: SpatialScene, textureUrl?: string): void {
+    this.currentSpatialScene = spatialScene;
     this.clearSceneGroup();
     if (!this.sceneGroup) return;
+
+    const normDepth = spatialScene.metadata["normalizedDepth"];
+    if (normDepth instanceof Float32Array) {
+      this.initDepthTexture(
+        normDepth,
+        spatialScene.dimensions.width,
+        spatialScene.dimensions.height,
+      );
+    } else if (Array.isArray(normDepth) && normDepth.length > 0) {
+      this.initDepthTexture(
+        new Float32Array(normDepth as number[]),
+        spatialScene.dimensions.width,
+        spatialScene.dimensions.height,
+      );
+    } else if (this.config.depthData) {
+      this.initDepthTexture(
+        this.config.depthData,
+        spatialScene.dimensions.width,
+        spatialScene.dimensions.height,
+      );
+    }
+
     this.buildSceneGraph(spatialScene, this.sceneGroup);
+    this.sceneGroup.scale.z = this.depthScale;
     this.validateAndLogOrientation(spatialScene);
     this.applyTexture(textureUrl ?? this.config.textureUrl);
+
+    if (this.selectedObjectId) {
+      const node = findSceneObjectById(spatialScene, this.selectedObjectId);
+      if (node) {
+        this.updateSelectionHighlight(node);
+      } else {
+        this.clearSelectionHighlight();
+      }
+    }
+
     this.requestRender();
+  }
+
+  private initDepthTexture(data: Float32Array, width: number, height: number): void {
+    if (this.depthTexture) {
+      this.depthTexture.dispose();
+      this.depthTexture = null;
+    }
+    this.depthData = data;
+    this.depthTexture = createDepthDataTexture(data, width, height);
   }
 
   getDiagnostics(): ViewerDiagnostics | null {
@@ -185,6 +270,7 @@ export class Viewer {
       renderer: this.rendererSettings,
       lighting: this.lightingConfig,
       shadowsEnabled: this.shadowsEnabled,
+      selectedObjectId: this.selectedObjectId,
       camera: camState
         ? {
             position: { ...camState.position },
@@ -196,6 +282,12 @@ export class Viewer {
           }
         : null,
       performance: this.buildPerformanceDiagnostics(resourceCounts, geoStats, texStats),
+      depthShader: {
+        edgeDiscardEnabled: this.discardEdges,
+        edgeThreshold: this.edgeThreshold,
+        gpuDisplacementEnabled: this.gpuDisplacement,
+        hasDepthTexture: this.depthTexture !== null,
+      },
     };
   }
 
@@ -224,9 +316,14 @@ export class Viewer {
   dispose(): void {
     if (this.disposed) return;
 
+    this.canvas.removeEventListener("pointerdown", this.onPointerDown as EventListener);
+    this.canvas.removeEventListener("pointerup", this.onPointerUp as EventListener);
+
     this.stopRenderLoop();
+    this.clearSelectionHighlight();
     this.clearSceneGroup();
     this.releaseTexture();
+    this.releaseDepthTexture();
     disposeSceneBackground(this.scene);
 
     if (this.controls) {
@@ -234,6 +331,11 @@ export class Viewer {
       this.controls.dispose();
       this.controls = null;
     }
+
+    this.selectionListeners.clear();
+    this.currentSpatialScene = null;
+    this.selectedObjectId = null;
+    this.pointerDownPos = null;
 
     this.geometryCache.clear();
 
@@ -278,6 +380,286 @@ export class Viewer {
     this.requestRender();
   }
 
+  setCameraPreset(preset: CameraPreset): void {
+    this.controls?.setPreset(preset);
+    this.requestRender();
+  }
+
+  setAutoRotate(enabled: boolean, speed?: number): void {
+    this.controls?.setAutoRotate(enabled, speed);
+    this.requestRender();
+  }
+
+  isAutoRotating(): boolean {
+    return this.controls?.isAutoRotating() ?? false;
+  }
+
+  setViewMode(mode: ViewMode): void {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    this.updateMeshMaterials(this.sceneTexture);
+    this.requestRender();
+  }
+
+  getViewMode(): ViewMode {
+    return this.viewMode;
+  }
+
+  setDepthScale(scale: number): void {
+    this.depthScale = Math.max(0.1, Math.min(5.0, scale));
+    if (this.sceneGroup?.scale) {
+      this.sceneGroup.scale.z = this.depthScale;
+    }
+    this.requestRender();
+  }
+
+  getDepthScale(): number {
+    return this.depthScale;
+  }
+
+  selectObject(objectId: string | null): void {
+    if (this.selectedObjectId === objectId) return;
+
+    this.selectedObjectId = objectId;
+    if (!objectId || !this.currentSpatialScene) {
+      this.clearSelectionHighlight();
+      for (const listener of this.selectionListeners) {
+        try {
+          listener(null, null);
+        } catch (err) {
+          console.error("[Atlas Viewer] Error in selection listener:", err);
+        }
+      }
+      this.requestRender();
+      return;
+    }
+
+    const node = findSceneObjectById(this.currentSpatialScene, objectId);
+    if (node) {
+      this.updateSelectionHighlight(node);
+    } else {
+      this.clearSelectionHighlight();
+    }
+
+    for (const listener of this.selectionListeners) {
+      try {
+        listener(objectId, node ?? null);
+      } catch (err) {
+        console.error("[Atlas Viewer] Error in selection listener:", err);
+      }
+    }
+
+    this.requestRender();
+  }
+
+  getSelectedObjectId(): string | null {
+    return this.selectedObjectId;
+  }
+
+  getSelectedObject(): SpatialSceneNode | null {
+    if (!this.selectedObjectId || !this.currentSpatialScene) return null;
+    return findSceneObjectById(this.currentSpatialScene, this.selectedObjectId);
+  }
+
+  addObjectSelectionListener(callback: ObjectSelectionCallback): () => void {
+    this.selectionListeners.add(callback);
+    return () => {
+      this.selectionListeners.delete(callback);
+    };
+  }
+
+  removeObjectSelectionListener(callback: ObjectSelectionCallback): void {
+    this.selectionListeners.delete(callback);
+  }
+
+  pickObjectAtNdc(ndcX: number, ndcY: number): SpatialSceneNode | null {
+    if (!this.camera || !this.sceneGroup || !this.currentSpatialScene) return null;
+
+    const raycaster = new Raycaster();
+    raycaster.setFromCamera(new Vector2(ndcX, ndcY), this.camera);
+
+    const intersects = raycaster.intersectObjects(this.sceneGroup.children, true);
+    const hit = intersects.find((i) => {
+      const isMesh = i.object instanceof Mesh || Boolean((i.object as { isMesh?: boolean }).isMesh);
+      return isMesh && i.object.name !== "selection-helper";
+    });
+
+    if (!hit) return null;
+
+    const { width, height } = this.currentSpatialScene.dimensions;
+    const aspect = width / Math.max(height, 1);
+
+    let imgX: number;
+    let imgY: number;
+
+    if (hit.uv) {
+      imgX = Math.max(0, Math.min(1, hit.uv.x));
+      imgY = Math.max(0, Math.min(1, 1.0 - hit.uv.y));
+    } else {
+      imgX = Math.max(0, Math.min(1, hit.point.x / aspect + 0.5));
+      imgY = Math.max(0, Math.min(1, 0.5 - hit.point.y));
+    }
+
+    return findSceneObjectAtNormalizedPoint(this.currentSpatialScene, imgX, imgY);
+  }
+
+  pickObjectAtPointer(clientX: number, clientY: number): SpatialSceneNode | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    return this.pickObjectAtNdc(ndcX, ndcY);
+  }
+
+  private updateSelectionHighlight(node: SpatialSceneNode): void {
+    this.clearSelectionHighlight();
+    if (!this.sceneGroup || !this.currentSpatialScene || !node.bounds) return;
+
+    const { width, height } = this.currentSpatialScene.dimensions;
+    const aspect = width / Math.max(height, 1);
+    const { x: bx, y: by, width: bw, height: bh } = node.bounds;
+
+    const xMin = (bx - 0.5) * aspect;
+    const xMax = (bx + bw - 0.5) * aspect;
+    const yMin = 0.5 - (by + bh);
+    const yMax = 0.5 - by;
+
+    const verticalScale = this.verticalScale;
+    let zMin: number;
+    let zMax: number;
+
+    if (node.depth) {
+      zMin = (node.depth.min - 0.5) * verticalScale - 0.01;
+      zMax = (node.depth.max - 0.5) * verticalScale + 0.01;
+    } else {
+      zMin = -0.5 * verticalScale;
+      zMax = 0.5 * verticalScale;
+    }
+
+    const geometry = createBoundingBoxLineGeometry(xMin, yMin, zMin, xMax, yMax, zMax);
+    const material = new LineBasicMaterial({
+      color: 0x00e5ff,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const helper = new LineSegments(geometry, material);
+    helper.name = "selection-helper";
+    helper.renderOrder = 999;
+    this.sceneGroup.add(helper);
+    this.selectionHelper = helper;
+  }
+
+  private clearSelectionHighlight(): void {
+    if (this.selectionHelper && this.sceneGroup) {
+      this.sceneGroup.remove(this.selectionHelper);
+      this.selectionHelper.geometry.dispose();
+      if (Array.isArray(this.selectionHelper.material)) {
+        for (const m of this.selectionHelper.material) m.dispose();
+      } else {
+        this.selectionHelper.material.dispose();
+      }
+      this.selectionHelper = null;
+    }
+  }
+
+  private readonly onPointerDown = (event: PointerEvent): void => {
+    if (event.button === 0) {
+      this.pointerDownPos = { x: event.clientX, y: event.clientY };
+    }
+  };
+
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    if (event.button !== 0 || !this.pointerDownPos) return;
+
+    const dx = event.clientX - this.pointerDownPos.x;
+    const dy = event.clientY - this.pointerDownPos.y;
+    this.pointerDownPos = null;
+
+    if (Math.hypot(dx, dy) < 5) {
+      const picked = this.pickObjectAtPointer(event.clientX, event.clientY);
+      this.selectObject(picked ? (picked.objectId ?? picked.id) : null);
+    }
+  };
+
+  setEdgeThreshold(threshold: number): void {
+    this.edgeThreshold = threshold;
+    this.updateUniforms();
+    this.requestRender();
+  }
+
+  setDiscardEdges(enabled: boolean): void {
+    this.discardEdges = enabled;
+    this.updateUniforms();
+    this.requestRender();
+  }
+
+  setGpuDisplacement(enabled: boolean): void {
+    this.gpuDisplacement = enabled;
+    this.updateMeshMaterials(this.sceneTexture);
+    this.requestRender();
+  }
+
+  setDepthTexture(texture: Texture | null): void {
+    if (this.depthTexture && this.depthTexture !== texture) {
+      this.depthTexture.dispose();
+    }
+    this.depthTexture = texture;
+    this.updateMeshMaterials(this.sceneTexture);
+    this.requestRender();
+  }
+
+  setDepthData(data: Float32Array, width: number, height: number): void {
+    this.initDepthTexture(data, width, height);
+    this.updateMeshMaterials(this.sceneTexture);
+    this.requestRender();
+  }
+
+  private releaseDepthTexture(): void {
+    if (this.depthTexture) {
+      this.depthTexture.dispose();
+      this.depthTexture = null;
+    }
+    this.depthData = null;
+  }
+
+  private createMaterialForMesh(texture: Texture | null = this.sceneTexture): Material {
+    if (this.viewMode === "normals") {
+      return new MeshNormalMaterial({ side: 2 });
+    }
+    return createMeshMaterial(texture, {
+      depthMap: this.depthTexture,
+      verticalScale: this.verticalScale,
+      edgeThreshold: this.edgeThreshold,
+      discardEdges: this.discardEdges,
+      gpuDisplacement: this.gpuDisplacement,
+      wireframe: this.viewMode === "wireframe",
+    });
+  }
+
+  private updateUniforms(): void {
+    if (!this.sceneGroup) return;
+    this.sceneGroup.traverse((obj) => {
+      if (obj instanceof Mesh && obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          const uniforms = (
+            mat as unknown as { userData?: { depthUniforms?: Record<string, { value: unknown }> } }
+          ).userData?.depthUniforms;
+          if (uniforms) {
+            if (uniforms["uEdgeThreshold"]) uniforms["uEdgeThreshold"].value = this.edgeThreshold;
+            if (uniforms["uEdgeDiscardEnabled"]) {
+              uniforms["uEdgeDiscardEnabled"].value = this.discardEdges ? 1.0 : 0.0;
+            }
+            if (uniforms["uGpuDisplacementEnabled"]) {
+              uniforms["uGpuDisplacementEnabled"].value = this.gpuDisplacement ? 1.0 : 0.0;
+            }
+          }
+        }
+      }
+    });
+  }
+
   /** Force a render on the next animation frame (e.g. after scene load). */
   requestRender(): void {
     this.needsRender = true;
@@ -310,7 +692,7 @@ export class Viewer {
       });
   }
 
-  private updateMeshMaterials(texture: Texture): void {
+  private updateMeshMaterials(texture: Texture | null): void {
     if (!this.sceneGroup) return;
     this.sceneGroup.traverse((obj) => {
       if (!(obj instanceof Mesh)) return;
@@ -319,15 +701,17 @@ export class Viewer {
       if (nodeName === "image-plane" && !this.config.showImagePlane) return;
 
       const oldMat = mesh.material;
-      mesh.material = createMeshMaterial(texture);
-      const disposeMat = (m: MeshStandardMaterial) => {
-        m.map = null;
+      mesh.material = this.createMaterialForMesh(texture);
+      const disposeMat = (m: Material) => {
+        if ("map" in m && m.map) {
+          (m as { map: unknown }).map = null;
+        }
         m.dispose();
       };
       if (Array.isArray(oldMat)) {
-        for (const m of oldMat) disposeMat(m as MeshStandardMaterial);
+        for (const m of oldMat) disposeMat(m);
       } else {
-        disposeMat(oldMat as MeshStandardMaterial);
+        disposeMat(oldMat);
       }
 
       if (this.shadowsEnabled && nodeName !== "image-plane") {
@@ -367,6 +751,7 @@ export class Viewer {
   }
 
   private clearSceneGroup(): void {
+    this.clearSelectionHighlight();
     if (!this.sceneGroup) return;
     while (this.sceneGroup.children.length > 0) {
       const child = this.sceneGroup.children[0];
@@ -409,7 +794,12 @@ export class Viewer {
   ): Group {
     const group = new Group();
     group.name = node.name;
-    group.userData = { nodeId: node.id };
+    group.userData = {
+      nodeId: node.id,
+      kind: node.kind ?? null,
+      category: node.category ?? null,
+      objectId: node.objectId ?? null,
+    };
 
     let mesh: Mesh | undefined;
 
@@ -419,8 +809,9 @@ export class Viewer {
       mesh.position.z = 0;
       group.add(mesh);
     } else if (node.name === "depth-field") {
-      const geometry = this.getDepthFieldGeometry(spatialScene) ?? new PlaneGeometry(aspect, 1);
-      mesh = new Mesh(geometry, createMeshMaterial(null));
+      const geometry =
+        this.getDepthFieldGeometry(spatialScene, aspect) ?? new PlaneGeometry(aspect, 1);
+      mesh = new Mesh(geometry, this.createMaterialForMesh(this.sceneTexture));
       mesh.position.z = 0;
       if (this.shadowsEnabled) {
         mesh.castShadow = true;
@@ -429,15 +820,24 @@ export class Viewer {
       group.add(mesh);
     } else if (node.name.startsWith("depth-layer-")) {
       const layerName = node.name.replace("depth-layer-", "");
-      const geometry = this.getLayerGeometry(spatialScene, layerName);
+      const geometry = this.getLayerGeometry(spatialScene, layerName, aspect);
       if (geometry) {
-        mesh = new Mesh(geometry, createMeshMaterial(null));
+        mesh = new Mesh(geometry, this.createMaterialForMesh(this.sceneTexture));
         if (this.shadowsEnabled) {
           mesh.castShadow = true;
           mesh.receiveShadow = true;
         }
         group.add(mesh);
       }
+    } else if (
+      node.kind === "category" ||
+      node.kind === "object" ||
+      node.kind === "group" ||
+      node.category !== undefined ||
+      node.objectId !== undefined
+    ) {
+      // Semantic or organizational hierarchy node:
+      // do not construct placeholder mesh geometry.
     } else {
       const geometry = new BoxGeometry(0.3, 0.3, 0.3);
       mesh = new Mesh(geometry, createMeshMaterial(null));
@@ -457,7 +857,11 @@ export class Viewer {
     return group;
   }
 
-  private getLayerGeometry(spatialScene: SpatialScene, layerName: string): BufferGeometry | null {
+  private getLayerGeometry(
+    spatialScene: SpatialScene,
+    layerName: string,
+    aspect = 1,
+  ): BufferGeometry | null {
     const meta = spatialScene.metadata;
     const layers = meta["layers"] as
       | {
@@ -481,7 +885,7 @@ export class Viewer {
     const cached = this.geometryCache.get(cacheKey);
     if (cached) return cached;
 
-    const geometry = this.buildLayerGeometry(positions, normals, indices, layerData.bounds);
+    const geometry = this.buildLayerGeometry(positions, normals, indices, layerData.bounds, aspect);
     this.geometryCache.set(cacheKey, geometry);
     return geometry;
   }
@@ -491,13 +895,14 @@ export class Viewer {
     normals: number[],
     indices: number[],
     bounds: { min: { x: number; y: number }; max: { x: number; y: number } } | undefined,
+    aspect = 1,
   ): BufferGeometry {
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new Float32BufferAttribute(new Float32Array(positions), 3));
     geometry.setAttribute("normal", new Float32BufferAttribute(new Float32Array(normals), 3));
     geometry.setIndex(indices);
 
-    const uvs = this.computeLayerUvs(positions, bounds);
+    const uvs = this.computeLayerUvs(positions, bounds, aspect);
     if (uvs) {
       geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
     }
@@ -510,28 +915,27 @@ export class Viewer {
   private computeLayerUvs(
     positions: number[],
     bounds: { min: { x: number; y: number }; max: { x: number; y: number } } | undefined,
+    aspect = 1,
   ): Float32Array | null {
-    if (!bounds) return null;
-
-    const { min, max } = bounds;
-    const spanX = max.x - min.x;
-    const spanY = max.y - min.y;
-    if (spanX <= 0 || spanY <= 0) return null;
-
     const vertexCount = positions.length / 3;
+    if (vertexCount === 0) return null;
     const uvs = new Float32Array(vertexCount * 2);
+
+    // ponytail: map UVs to the full aspect ratio plane [-aspect/2, aspect/2] x [-0.5, 0.5]
+    const planeWidth = Math.max(aspect, 0.001);
+    const planeHeight = 1.0;
 
     for (let i = 0; i < vertexCount; i++) {
       const x = positions[i * 3] ?? 0;
       const y = positions[i * 3 + 1] ?? 0;
-      uvs[i * 2] = (x - min.x) / spanX;
-      uvs[i * 2 + 1] = (y - min.y) / spanY;
+      uvs[i * 2] = x / planeWidth + 0.5;
+      uvs[i * 2 + 1] = y / planeHeight + 0.5;
     }
 
     return uvs;
   }
 
-  private getDepthFieldGeometry(spatialScene: SpatialScene): BufferGeometry | null {
+  private getDepthFieldGeometry(spatialScene: SpatialScene, aspect = 1): BufferGeometry | null {
     const meta = spatialScene.metadata;
     const positions = meta["meshPositions"];
     const normals = meta["meshNormals"];
@@ -548,7 +952,7 @@ export class Viewer {
     const cached = this.geometryCache.get(cacheKey);
     if (cached) return cached;
 
-    const geometry = this.buildDepthFieldGeometry(positions, normals, indices, meta);
+    const geometry = this.buildDepthFieldGeometry(positions, normals, indices, meta, aspect);
     this.geometryCache.set(cacheKey, geometry);
     return geometry;
   }
@@ -558,6 +962,7 @@ export class Viewer {
     normals: unknown[],
     indices: unknown[],
     meta: Record<string, unknown>,
+    aspect = 1,
   ): BufferGeometry {
     const geometry = new BufferGeometry();
     geometry.setAttribute(
@@ -570,7 +975,7 @@ export class Viewer {
     );
     geometry.setIndex(indices as number[]);
 
-    const uvs = this.computeMeshUvs(positions, meta);
+    const uvs = this.computeMeshUvs(positions, meta, aspect);
     if (uvs) {
       geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
     }
@@ -581,23 +986,23 @@ export class Viewer {
   }
 
   /** Derive UVs from vertex positions. */
-  private computeMeshUvs(positions: unknown[], meta: Record<string, unknown>): Float32Array | null {
-    const min = meta["meshBoundsMin"] as { x: number; y: number } | undefined;
-    const max = meta["meshBoundsMax"] as { x: number; y: number } | undefined;
-    if (!min || !max) return null;
-
-    const spanX = max.x - min.x;
-    const spanY = max.y - min.y;
-    if (spanX <= 0 || spanY <= 0) return null;
-
+  private computeMeshUvs(
+    positions: unknown[],
+    meta: Record<string, unknown>,
+    aspect = 1,
+  ): Float32Array | null {
     const vertexCount = positions.length / 3;
+    if (vertexCount === 0) return null;
     const uvs = new Float32Array(vertexCount * 2);
 
+    const planeWidth = Math.max(aspect, 0.001);
+    const planeHeight = 1.0;
+
     for (let i = 0; i < vertexCount; i++) {
-      const x = positions[i * 3] as number;
-      const y = positions[i * 3 + 1] as number;
-      uvs[i * 2] = (x - min.x) / spanX;
-      uvs[i * 2 + 1] = (y - min.y) / spanY;
+      const x = Number(positions[i * 3]) || 0;
+      const y = Number(positions[i * 3 + 1]) || 0;
+      uvs[i * 2] = x / planeWidth + 0.5;
+      uvs[i * 2 + 1] = y / planeHeight + 0.5;
     }
 
     return uvs;
@@ -638,7 +1043,11 @@ export class Viewer {
 
   private isAnimating(): boolean {
     if (!this.controls) return false;
-    return this.controls.mode !== "idle" || this.controls.isTransitioning;
+    return (
+      this.controls.mode !== "idle" ||
+      this.controls.isTransitioning ||
+      this.controls.isAutoRotating()
+    );
   }
 
   private recordFrameTime(deltaMs: number): void {
@@ -700,6 +1109,173 @@ export class Viewer {
 
 export function createViewer(config: ViewerConfig): Viewer {
   return new Viewer(config);
+}
+
+export function createBoundingBoxLineGeometry(
+  minX: number,
+  minY: number,
+  minZ: number,
+  maxX: number,
+  maxY: number,
+  maxZ: number,
+): BufferGeometry {
+  const positions = new Float32Array([
+    // Bottom 4 edges (at minZ)
+    minX,
+    minY,
+    minZ,
+    maxX,
+    minY,
+    minZ,
+    maxX,
+    minY,
+    minZ,
+    maxX,
+    maxY,
+    minZ,
+    maxX,
+    maxY,
+    minZ,
+    minX,
+    maxY,
+    minZ,
+    minX,
+    maxY,
+    minZ,
+    minX,
+    minY,
+    minZ,
+
+    // Top 4 edges (at maxZ)
+    minX,
+    minY,
+    maxZ,
+    maxX,
+    minY,
+    maxZ,
+    maxX,
+    minY,
+    maxZ,
+    maxX,
+    maxY,
+    maxZ,
+    maxX,
+    maxY,
+    maxZ,
+    minX,
+    maxY,
+    maxZ,
+    minX,
+    maxY,
+    maxZ,
+    minX,
+    minY,
+    maxZ,
+
+    // Vertical 4 edges
+    minX,
+    minY,
+    minZ,
+    minX,
+    minY,
+    maxZ,
+    maxX,
+    minY,
+    minZ,
+    maxX,
+    minY,
+    maxZ,
+    maxX,
+    maxY,
+    minZ,
+    maxX,
+    maxY,
+    maxZ,
+    minX,
+    maxY,
+    minZ,
+    minX,
+    maxY,
+    maxZ,
+  ]);
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  return geometry;
+}
+
+export function findSceneObjectAtNormalizedPoint(
+  scene: SpatialScene | null,
+  imgX: number,
+  imgY: number,
+): SpatialSceneNode | null {
+  if (!scene) return null;
+
+  const matching: SpatialSceneNode[] = [];
+
+  function traverse(node: SpatialSceneNode): void {
+    if (node.bounds && (node.objectId || node.kind === "object")) {
+      const { x: bx, y: by, width: bw, height: bh } = node.bounds;
+      if (imgX >= bx && imgX <= bx + bw && imgY >= by && imgY <= by + bh) {
+        matching.push(node);
+      }
+    }
+    for (const child of node.children) {
+      traverse(child);
+    }
+  }
+
+  traverse(scene.root);
+
+  if (matching.length === 0) return null;
+  if (matching.length === 1) return matching[0] ?? null;
+
+  // Ambiguity resolution:
+  // 1. Smallest coverage fraction (most specific object)
+  // 2. Smallest area (bw * bh)
+  // 3. Closest centroid to clicked point
+  matching.sort((a, b) => {
+    const covA = a.coverage ?? 1.0;
+    const covB = b.coverage ?? 1.0;
+    if (Math.abs(covA - covB) > 0.0001) {
+      return covA - covB;
+    }
+    const areaA = (a.bounds?.width ?? 1) * (a.bounds?.height ?? 1);
+    const areaB = (b.bounds?.width ?? 1) * (b.bounds?.height ?? 1);
+    if (Math.abs(areaA - areaB) > 0.0001) {
+      return areaA - areaB;
+    }
+    if (a.centroid && b.centroid) {
+      const distA = Math.hypot(imgX - a.centroid.x, imgY - a.centroid.y);
+      const distB = Math.hypot(imgX - b.centroid.x, imgY - b.centroid.y);
+      return distA - distB;
+    }
+    return 0;
+  });
+
+  return matching[0] ?? null;
+}
+
+export function findSceneObjectById(
+  scene: SpatialScene | null,
+  objectId: string,
+): SpatialSceneNode | null {
+  if (!scene) return null;
+
+  let found: SpatialSceneNode | null = null;
+  function traverse(node: SpatialSceneNode): void {
+    if (found) return;
+    if (node.objectId === objectId || (node.kind === "object" && node.id === objectId)) {
+      found = node;
+      return;
+    }
+    for (const child of node.children) {
+      traverse(child);
+    }
+  }
+
+  traverse(scene.root);
+  return found;
 }
 
 export type {

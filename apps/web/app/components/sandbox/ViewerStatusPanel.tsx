@@ -107,6 +107,21 @@ export function ViewerStatusPanel() {
                     {viewerDiagnostics.shadowsEnabled ? "Enabled (soft)" : "Disabled"}
                   </p>
                 </div>
+                {viewerDiagnostics.depthShader ? (
+                  <div className="border-t pt-2 mt-1">
+                    <span className="text-xs font-medium text-muted-foreground">Depth Shader</span>
+                    <p className="font-mono text-xs">
+                      edge discard:{" "}
+                      {viewerDiagnostics.depthShader.edgeDiscardEnabled ? "enabled" : "disabled"} ·
+                      threshold: {viewerDiagnostics.depthShader.edgeThreshold.toFixed(2)}
+                    </p>
+                    <p className="font-mono text-xs">
+                      texture: {viewerDiagnostics.depthShader.hasDepthTexture ? "active" : "none"} ·
+                      displacement:{" "}
+                      {viewerDiagnostics.depthShader.gpuDisplacementEnabled ? "gpu" : "mesh"}
+                    </p>
+                  </div>
+                ) : null}
               </>
             ) : null}
           </>

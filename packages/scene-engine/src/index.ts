@@ -27,6 +27,8 @@ export {
   generateMultiLayerMesh,
   classifyDepthToLayer,
   DEFAULT_LAYER_THRESHOLDS,
+  DEFAULT_VERTICAL_SCALE,
+  DEFAULT_LAYER_SPACING,
 } from "./builder.js";
 export type {
   BoundingBox,
@@ -41,3 +43,10 @@ export type {
 
 export type { SceneAnalyzer } from "./analysis.js";
 export { DefaultSceneAnalyzer, createSceneAnalyzer } from "./analysis.js";
+
+export type { SceneObjectAssembler } from "./objects.js";
+export {
+  categorizeSemanticLabel,
+  DefaultSceneObjectAssembler,
+  createSceneObjectAssembler,
+} from "./objects.js";

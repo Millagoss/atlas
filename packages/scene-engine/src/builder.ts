@@ -4,12 +4,22 @@
 // {@link SpatialScene} consumed by the viewer. It constructs a scene graph and
 // generates an adaptive displaced mesh from the normalized depth map.
 
-import type { DepthAsset, ImageAsset, SpatialScene, SpatialSceneNode } from "@atlas/shared";
+import type {
+  DepthAsset,
+  ImageAsset,
+  SceneObject,
+  SceneObjectCategory,
+  SceneObjectCollectionAsset,
+  SpatialScene,
+  SpatialSceneNode,
+} from "@atlas/shared";
 import { createSpatialScene, generateId } from "@atlas/shared";
 import {
   generateAdaptiveMesh,
   generateMultiLayerMesh,
   DEFAULT_LAYER_THRESHOLDS,
+  DEFAULT_VERTICAL_SCALE,
+  DEFAULT_LAYER_SPACING,
   type MeshGeometryData,
   type LayerGeometryData,
   type LayerThresholds,
@@ -23,7 +33,11 @@ import { resolveNormalizedDepth } from "./depth.js";
  */
 export interface SpatialSceneBuilder {
   /** Produce the canonical {@link SpatialScene} for the given inputs. */
-  build(image: ImageAsset, depth: DepthAsset): Promise<SpatialScene>;
+  build(
+    image: ImageAsset,
+    depth: DepthAsset,
+    sceneObjects?: SceneObjectCollectionAsset,
+  ): Promise<SpatialScene>;
 }
 
 export interface SceneBuilderOptions {
@@ -33,7 +47,7 @@ export interface SceneBuilderOptions {
   readonly multiLayer?: boolean;
   /** Layer depth thresholds. Uses DEFAULT_LAYER_THRESHOLDS if not provided. */
   readonly layerThresholds?: LayerThresholds;
-  /** Z-spacing between layers to avoid z-fighting. Default: 0.02 */
+  /** Z-spacing between layers to avoid z-fighting. Default: 0.06 */
   readonly layerSpacing?: number;
 }
 
@@ -75,6 +89,61 @@ function serializeMultiLayerResult(result: MultiLayerMeshResult): Record<string,
   };
 }
 
+function buildSemanticCategoryNodes(sceneObjects: SceneObjectCollectionAsset | undefined): {
+  categoryNodes: SpatialSceneNode[];
+  semanticNodeCount: number;
+} {
+  if (!sceneObjects || sceneObjects.objects.length === 0) {
+    return { categoryNodes: [], semanticNodeCount: 0 };
+  }
+
+  // Group by category, preserving deterministic order of first appearance
+  const groups = new Map<SceneObjectCategory, SceneObject[]>();
+  for (const obj of sceneObjects.objects) {
+    let list = groups.get(obj.category);
+    if (!list) {
+      list = [];
+      groups.set(obj.category, list);
+    }
+    list.push(obj);
+  }
+
+  let semanticNodeCount = 0;
+  const categoryNodes: SpatialSceneNode[] = [];
+
+  for (const [category, objs] of groups.entries()) {
+    const objectNodes: SpatialSceneNode[] = objs.map((obj) => {
+      semanticNodeCount++;
+      return {
+        id: obj.id,
+        name: obj.label,
+        kind: "object",
+        category: obj.category,
+        objectId: obj.id,
+        label: obj.label,
+        bounds: obj.bounds,
+        centroid: obj.centroid,
+        depth: obj.depth,
+        confidence: obj.confidence,
+        coverage: obj.coverage,
+        regionIds: obj.regionIds,
+        children: [],
+      };
+    });
+
+    semanticNodeCount++;
+    categoryNodes.push({
+      id: generateId(),
+      name: category,
+      kind: "category",
+      category,
+      children: objectNodes,
+    });
+  }
+
+  return { categoryNodes, semanticNodeCount };
+}
+
 /**
  * Default deterministic scene builder.
  *
@@ -88,20 +157,28 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
   private readonly layerSpacing: number;
 
   constructor(options: SceneBuilderOptions = {}) {
-    this.verticalScale = options.verticalScale ?? 0.35;
+    this.verticalScale = options.verticalScale ?? DEFAULT_VERTICAL_SCALE;
     this.multiLayer = options.multiLayer ?? true;
     this.layerThresholds = options.layerThresholds ?? DEFAULT_LAYER_THRESHOLDS;
-    this.layerSpacing = options.layerSpacing ?? 0.02;
+    this.layerSpacing = options.layerSpacing ?? DEFAULT_LAYER_SPACING;
   }
 
-  build(image: ImageAsset, depth: DepthAsset): Promise<SpatialScene> {
+  build(
+    image: ImageAsset,
+    depth: DepthAsset,
+    sceneObjects?: SceneObjectCollectionAsset,
+  ): Promise<SpatialScene> {
     const start = Date.now();
     const normalizedDepth = resolveNormalizedDepth(depth);
 
     if (this.multiLayer) {
-      return Promise.resolve(this.buildMultiLayer(image, depth, normalizedDepth, start));
+      return Promise.resolve(
+        this.buildMultiLayer(image, depth, normalizedDepth, start, sceneObjects),
+      );
     }
-    return Promise.resolve(this.buildSingleLayer(image, depth, normalizedDepth, start));
+    return Promise.resolve(
+      this.buildSingleLayer(image, depth, normalizedDepth, start, sceneObjects),
+    );
   }
 
   private buildSingleLayer(
@@ -109,24 +186,31 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
     depth: DepthAsset,
     normalizedDepth: Float32Array,
     start: number,
+    sceneObjects?: SceneObjectCollectionAsset,
   ): SpatialScene {
     const imagePlane: SpatialSceneNode = {
       id: generateId(),
       name: "image-plane",
+      kind: "mesh",
       children: [],
     };
     const depthField: SpatialSceneNode = {
       id: generateId(),
       name: "depth-field",
+      kind: "mesh",
       children: [],
     };
+
+    const { categoryNodes, semanticNodeCount } = buildSemanticCategoryNodes(sceneObjects);
+
     const root: SpatialSceneNode = {
       id: generateId(),
       name: "root",
-      children: [imagePlane, depthField],
+      kind: "root",
+      children: [imagePlane, depthField, ...categoryNodes],
     };
 
-    const nodeCount = 3;
+    const nodeCount = 3 + semanticNodeCount;
 
     console.log("[Atlas Scene Engine] Mesh Generation Started");
 
@@ -144,6 +228,17 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
     console.log("[Atlas Scene Engine] Generation Duration:", `${String(meshGenerationTimeMs)}ms`);
 
     const meshMetadata = serializeMeshGeometry(mesh);
+    const semanticMetadata = sceneObjects
+      ? {
+          hasSemanticSceneGraph: true,
+          sourceAnalysisId: sceneObjects.sourceAnalysisId,
+          sourceSemanticId: sceneObjects.sourceSemanticId,
+          semanticObjectCount: sceneObjects.objectCount,
+          semanticCategoryCount: categoryNodes.length,
+        }
+      : {
+          hasSemanticSceneGraph: false,
+        };
 
     return createSpatialScene({
       mimeType: "application/json",
@@ -158,10 +253,12 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
         depthMaxDepth: depth.metadata["maxDepth"] ?? null,
         depthMeanDepth: depth.metadata["meanDepth"] ?? null,
         depthProvider: depth.metadata["provider"] ?? null,
+        normalizedDepth,
         meshVerticalScale: this.verticalScale,
         meshGenerationTimeMs,
         multiLayer: false,
         ...meshMetadata,
+        ...semanticMetadata,
       },
     });
   }
@@ -171,6 +268,7 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
     depth: DepthAsset,
     normalizedDepth: Float32Array,
     start: number,
+    sceneObjects?: SceneObjectCollectionAsset,
   ): SpatialScene {
     console.log("[Atlas Scene Engine] Layer Generation Started");
 
@@ -188,22 +286,27 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
     const imagePlane: SpatialSceneNode = {
       id: generateId(),
       name: "image-plane",
+      kind: "mesh",
       children: [],
     };
 
     const layerNodes: SpatialSceneNode[] = layerResult.layers.map((layer) => ({
       id: generateId(),
       name: `depth-layer-${layer.layerName}`,
+      kind: "mesh",
       children: [],
     }));
+
+    const { categoryNodes, semanticNodeCount } = buildSemanticCategoryNodes(sceneObjects);
 
     const root: SpatialSceneNode = {
       id: generateId(),
       name: "root",
-      children: [imagePlane, ...layerNodes],
+      kind: "root",
+      children: [imagePlane, ...layerNodes, ...categoryNodes],
     };
 
-    const nodeCount = 1 + 1 + layerResult.layers.length;
+    const nodeCount = 1 + 1 + layerResult.layers.length + semanticNodeCount;
 
     for (const layer of layerResult.layers) {
       console.log(
@@ -222,6 +325,17 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
     console.log("[Atlas Scene Engine] Scene Graph Updated");
 
     const layerMetadata = serializeMultiLayerResult(layerResult);
+    const semanticMetadata = sceneObjects
+      ? {
+          hasSemanticSceneGraph: true,
+          sourceAnalysisId: sceneObjects.sourceAnalysisId,
+          sourceSemanticId: sceneObjects.sourceSemanticId,
+          semanticObjectCount: sceneObjects.objectCount,
+          semanticCategoryCount: categoryNodes.length,
+        }
+      : {
+          hasSemanticSceneGraph: false,
+        };
 
     return createSpatialScene({
       mimeType: "application/json",
@@ -236,11 +350,13 @@ export class DefaultSceneBuilder implements SpatialSceneBuilder {
         depthMaxDepth: depth.metadata["maxDepth"] ?? null,
         depthMeanDepth: depth.metadata["meanDepth"] ?? null,
         depthProvider: depth.metadata["provider"] ?? null,
+        normalizedDepth,
         meshVerticalScale: this.verticalScale,
         multiLayer: true,
         layerThresholds: this.layerThresholds,
         layerSpacing: this.layerSpacing,
         ...layerMetadata,
+        ...semanticMetadata,
       },
     });
   }
@@ -269,4 +385,6 @@ export {
   generateMultiLayerMesh,
   classifyDepthToLayer,
   DEFAULT_LAYER_THRESHOLDS,
+  DEFAULT_VERTICAL_SCALE,
+  DEFAULT_LAYER_SPACING,
 } from "./mesh.js";

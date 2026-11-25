@@ -27,6 +27,8 @@ export interface CameraState {
 
 export type NavigationMode = "idle" | "orbiting" | "panning" | "zooming";
 
+export type CameraPreset = "isometric" | "side" | "front" | "top";
+
 export type NavigationEvent = "navigation-started" | "navigation-ended";
 
 export type InteractionEvent =
@@ -96,6 +98,8 @@ export class CameraControls {
   private currentMode: NavigationMode = "idle";
 
   private transition: CameraTransition | null = null;
+  private autoRotate = false;
+  private autoRotateSpeed = 0.4;
 
   // Pre-allocated vectors for transition updates (avoid per-frame allocation)
   private readonly _transitionTarget = new Vector3();
@@ -193,32 +197,40 @@ export class CameraControls {
    * Called from the viewer render loop. Returns true while a transition is active.
    */
   update(deltaMs: number): boolean {
-    if (!this.transition) return false;
+    let active = false;
 
-    const t = this.transition;
-    t.elapsed += deltaMs;
-    const progress = Math.min(t.elapsed / t.duration, 1);
-    const eased = easeInOutCubic(progress);
+    if (this.transition) {
+      const t = this.transition;
+      t.elapsed += deltaMs;
+      const progress = Math.min(t.elapsed / t.duration, 1);
+      const eased = easeInOutCubic(progress);
 
-    this._transitionTarget.set(
-      lerpScalar(t.startTarget.x, t.endTarget.x, eased),
-      lerpScalar(t.startTarget.y, t.endTarget.y, eased),
-      lerpScalar(t.startTarget.z, t.endTarget.z, eased),
-    );
-    this.target.copy(this._transitionTarget);
+      this._transitionTarget.set(
+        lerpScalar(t.startTarget.x, t.endTarget.x, eased),
+        lerpScalar(t.startTarget.y, t.endTarget.y, eased),
+        lerpScalar(t.startTarget.z, t.endTarget.z, eased),
+      );
+      this.target.copy(this._transitionTarget);
 
-    this.spherical.radius = lerpScalar(t.startRadius, t.endRadius, eased);
-    this.spherical.phi = lerpScalar(t.startPhi, t.endPhi, eased);
-    this.spherical.theta = lerpScalar(t.startTheta, t.endTheta, eased);
+      this.spherical.radius = lerpScalar(t.startRadius, t.endRadius, eased);
+      this.spherical.phi = lerpScalar(t.startPhi, t.endPhi, eased);
+      this.spherical.theta = lerpScalar(t.startTheta, t.endTheta, eased);
 
-    this.updateCameraFromSpherical();
+      this.updateCameraFromSpherical();
 
-    if (progress >= 1) {
-      this.transition = null;
-      console.log("[Atlas Viewer] Camera Transition Completed");
-      return false;
+      if (progress >= 1) {
+        this.transition = null;
+        console.log("[Atlas Viewer] Camera Transition Completed");
+      } else {
+        active = true;
+      }
+    } else if (this.autoRotate && this.currentMode === "idle") {
+      this.spherical.theta += this.autoRotateSpeed * (deltaMs / 1000);
+      this.updateCameraFromSpherical();
+      active = true;
     }
-    return true;
+
+    return active;
   }
 
   resetForScene(object: Object3D): void {
@@ -274,6 +286,55 @@ export class CameraControls {
     }
 
     console.log("[Atlas Viewer] Camera Reset");
+  }
+
+  setPreset(preset: CameraPreset): void {
+    if (this.disposed) return;
+    this.interruptTransition();
+
+    const radius = this.lastFraming?.distance ?? this.spherical.radius;
+    const center = this.lastFraming?.center ?? { x: 0, y: 0, z: 0 };
+    const DEG2RAD = Math.PI / 180;
+
+    let phi: number;
+    let theta: number;
+
+    switch (preset) {
+      case "isometric":
+        phi = 65 * DEG2RAD;
+        theta = 40 * DEG2RAD;
+        break;
+      case "side":
+        phi = 78 * DEG2RAD;
+        theta = 75 * DEG2RAD;
+        break;
+      case "front":
+        phi = 90 * DEG2RAD;
+        theta = 0;
+        break;
+      case "top":
+        phi = 15 * DEG2RAD;
+        theta = 0;
+        break;
+    }
+
+    this.transitionToFraming({
+      center,
+      size: this.lastBoundingBox ?? { width: 1, height: 1, depth: 0.5 },
+      distance: radius,
+      phi,
+      theta,
+    });
+    console.log(`[Atlas Viewer] Camera Preset Applied: ${preset}`);
+  }
+
+  setAutoRotate(enabled: boolean, speed = 0.4): void {
+    this.autoRotate = enabled;
+    this.autoRotateSpeed = speed;
+  }
+
+  isAutoRotating(): boolean {
+    return this.autoRotate;
   }
 
   dispose(): void {
