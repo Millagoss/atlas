@@ -2,7 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { AssetRegistry } from "@atlas/shared";
 import type { Pipeline } from "@atlas/pipeline";
 import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import { createDepthAnythingProvider, createMockSegmentationProvider } from "@atlas/ai-engine";
+import { createDepthAnythingProvider, createSegFormerSegmentationProvider } from "@atlas/ai-engine";
 import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
 import {
   createSceneAnalyzer,
@@ -33,7 +33,7 @@ const AtlasServicesContext = createContext<AtlasServices | null>(null);
 export function AtlasServicesProvider({ children }: { children: ReactNode }) {
   const services = useMemo<AtlasServices>(() => {
     const depthProvider = createDepthAnythingProvider();
-    const segmentationProvider = createMockSegmentationProvider();
+    const segmentationProvider = createSegFormerSegmentationProvider();
     const sceneAnalyzer = createSceneAnalyzer();
     const sceneObjectAssembler = createSceneObjectAssembler();
     const groupedSceneObjectAssembler = createGroupedSceneObjectAssembler();

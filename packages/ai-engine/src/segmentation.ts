@@ -38,6 +38,17 @@ export const SEMANTIC_OVERLAY_COLORS: Readonly<
   sky: [0, 220, 240, 255],
   ground: [150, 95, 50, 255],
   vegetation: [40, 180, 60, 255],
+  wall: [99, 102, 241, 255],
+  floor: [180, 130, 80, 255],
+  window: [56, 189, 248, 255],
+  door: [245, 158, 11, 255],
+  roof: [239, 68, 68, 255],
+  fence: [217, 119, 6, 255],
+  road: [71, 85, 105, 255],
+  sidewalk: [148, 163, 184, 255],
+  water: [14, 165, 233, 255],
+  furniture: [168, 85, 247, 255],
+  object: [128, 128, 128, 255],
 };
 
 /** Fallback color for class labels not present in {@link SEMANTIC_OVERLAY_COLORS}. */

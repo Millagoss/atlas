@@ -39,3 +39,15 @@ export { DepthAnythingProvider, createDepthAnythingProvider } from "./depth-anyt
 export { DEFAULT_DEPTH_MODEL, IMAGE_PREVIEW_URL_METADATA_KEY } from "./depth-anything/constants.js";
 export type { DepthModelConfig } from "./depth-anything/session.js";
 export { getDefaultModelConfig } from "./depth-anything/session.js";
+
+export type { SegFormerProviderOptions, SegFormerProviderState } from "./segformer/provider.js";
+export {
+  SegFormerSegmentationProvider,
+  createSegFormerSegmentationProvider,
+} from "./segformer/provider.js";
+export {
+  DEFAULT_SEGMENTATION_MODEL,
+  SEGFORMER_ATLAS_CLASSES,
+  mapAde20kToAtlasClassIndex,
+} from "./segformer/constants.js";
+export type { SegmentationModelConfig } from "./segformer/session.js";
