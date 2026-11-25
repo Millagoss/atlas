@@ -8,11 +8,38 @@ function displayValue(value: unknown): string {
 
 export function SpatialScenePanel() {
   const { state } = useSandbox();
-  const { spatialScene } = state;
+  const { spatialScene, sceneObjectsAsset } = state;
+
+  const handleExportJson = () => {
+    if (!spatialScene) return;
+    const payload = {
+      spatialScene,
+      sceneObjects: sceneObjectsAsset,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `atlas-scene-${spatialScene.id.slice(0, 8)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="rounded-lg border bg-card p-4">
-      <h2 className="mb-3 text-sm font-semibold text-foreground">SpatialScene</h2>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">SpatialScene</h2>
+        {spatialScene ? (
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="rounded border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent hover:text-accent-foreground"
+            title="Export SpatialScene and SceneObjects as JSON"
+          >
+            Export JSON
+          </button>
+        ) : null}
+      </div>
       <div className="flex min-h-[200px] flex-col items-center justify-center rounded-md border border-dashed bg-muted/50 p-4">
         {spatialScene ? (
           <div className="w-full space-y-1">

@@ -27,6 +27,8 @@ import {
   type NavigationCallback,
 } from "./camera-controls.js";
 import { validateSceneOrientation, formatOrientationResult } from "./orientation.js";
+import { exportSceneGroupToGLB } from "./export.js";
+import type { Vec3 } from "./framing.js";
 import {
   type LightingConfig,
   type ViewerDiagnostics,
@@ -62,6 +64,15 @@ export type ObjectSelectionCallback = (
   objectId: string | null,
   node: SpatialSceneNode | null,
 ) => void;
+
+export interface MeasurementResult {
+  readonly start: Vec3;
+  readonly end: Vec3;
+  readonly distance3D: number;
+  readonly deltaZ: number;
+}
+
+export type MeasurementCallback = (result: MeasurementResult | null) => void;
 
 export interface ViewerConfig {
   canvas: HTMLCanvasElement;
@@ -116,6 +127,11 @@ export class Viewer {
   private selectedObjectId: string | null = null;
   private selectionHelper: LineSegments | null = null;
   private readonly selectionListeners = new Set<ObjectSelectionCallback>();
+  private measurementMode = false;
+  private measureStart: Vec3 | null = null;
+  private measureResult: MeasurementResult | null = null;
+  private measurementHelper: LineSegments | null = null;
+  private readonly measurementListeners = new Set<MeasurementCallback>();
   private pointerDownPos: { x: number; y: number } | null = null;
   private viewMode: ViewMode = "textured";
   private depthScale = 1.0;
@@ -492,22 +508,86 @@ export class Viewer {
     };
   }
 
+  /**
+   * Export the current 3D scene group as a binary GLTF (`.glb`) buffer.
+   * Rejects if the viewer is disposed or no scene is loaded.
+   */
+  exportToGLB(): Promise<ArrayBuffer> {
+    if (this.disposed || !this.sceneGroup || !this.currentSpatialScene) {
+      return Promise.reject(new Error("No active scene to export."));
+    }
+    return exportSceneGroupToGLB(this.sceneGroup);
+  }
+
+  setMeasurementMode(enabled: boolean): void {
+    this.measurementMode = enabled;
+    if (!enabled) {
+      this.measureStart = null;
+    }
+  }
+
+  isMeasurementMode(): boolean {
+    return this.measurementMode;
+  }
+
+  getMeasurement(): MeasurementResult | null {
+    return this.measureResult;
+  }
+
+  clearMeasurement(): void {
+    this.measureStart = null;
+    this.measureResult = null;
+    this.clearMeasurementHelper();
+    this.notifyMeasurementListeners();
+    this.requestRender();
+  }
+
+  addMeasurementListener(callback: MeasurementCallback): () => void {
+    this.measurementListeners.add(callback);
+    return () => {
+      this.measurementListeners.delete(callback);
+    };
+  }
+
+  private notifyMeasurementListeners(): void {
+    for (const listener of this.measurementListeners) {
+      try {
+        listener(this.measureResult);
+      } catch (err) {
+        console.error("[Atlas Viewer] Error in measurement listener:", err);
+      }
+    }
+  }
+
   removeObjectSelectionListener(callback: ObjectSelectionCallback): void {
     this.selectionListeners.delete(callback);
   }
 
-  pickObjectAtNdc(ndcX: number, ndcY: number): SpatialSceneNode | null {
-    if (!this.camera || !this.sceneGroup || !this.currentSpatialScene) return null;
-
+  private raycastFirstMeshAtNdc(ndcX: number, ndcY: number) {
+    if (!this.camera || !this.sceneGroup) return null;
     const raycaster = new Raycaster();
     raycaster.setFromCamera(new Vector2(ndcX, ndcY), this.camera);
-
     const intersects = raycaster.intersectObjects(this.sceneGroup.children, true);
-    const hit = intersects.find((i) => {
-      const isMesh = i.object instanceof Mesh || Boolean((i.object as { isMesh?: boolean }).isMesh);
-      return isMesh && i.object.name !== "selection-helper";
-    });
+    return (
+      intersects.find((i) => {
+        const isMesh =
+          i.object instanceof Mesh || Boolean((i.object as { isMesh?: boolean }).isMesh);
+        return (
+          isMesh && i.object.name !== "selection-helper" && i.object.name !== "measurement-helper"
+        );
+      }) ?? null
+    );
+  }
 
+  pickSurfacePointAtNdc(ndcX: number, ndcY: number): Vec3 | null {
+    const hit = this.raycastFirstMeshAtNdc(ndcX, ndcY);
+    if (!hit) return null;
+    return { x: hit.point.x, y: hit.point.y, z: hit.point.z };
+  }
+
+  pickObjectAtNdc(ndcX: number, ndcY: number): SpatialSceneNode | null {
+    if (!this.currentSpatialScene) return null;
+    const hit = this.raycastFirstMeshAtNdc(ndcX, ndcY);
     if (!hit) return null;
 
     const { width, height } = this.currentSpatialScene.dimensions;
@@ -527,12 +607,18 @@ export class Viewer {
     return findSceneObjectAtNormalizedPoint(this.currentSpatialScene, imgX, imgY);
   }
 
-  pickObjectAtPointer(clientX: number, clientY: number): SpatialSceneNode | null {
+  private pointerToNdc(clientX: number, clientY: number): { ndcX: number; ndcY: number } | null {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
-    return this.pickObjectAtNdc(ndcX, ndcY);
+    return { ndcX, ndcY };
+  }
+
+  pickObjectAtPointer(clientX: number, clientY: number): SpatialSceneNode | null {
+    const ndc = this.pointerToNdc(clientX, clientY);
+    if (!ndc) return null;
+    return this.pickObjectAtNdc(ndc.ndcX, ndc.ndcY);
   }
 
   private computeNodeLocalBounds(node: SpatialSceneNode): {
@@ -589,17 +675,75 @@ export class Viewer {
     this.selectionHelper = helper;
   }
 
-  private clearSelectionHighlight(): void {
-    if (this.selectionHelper && this.sceneGroup) {
-      this.sceneGroup.remove(this.selectionHelper);
-      this.selectionHelper.geometry.dispose();
-      if (Array.isArray(this.selectionHelper.material)) {
-        for (const m of this.selectionHelper.material) m.dispose();
-      } else {
-        this.selectionHelper.material.dispose();
-      }
-      this.selectionHelper = null;
+  private disposeLineHelper(helper: LineSegments | null, parent: Group | Scene | null): void {
+    if (!helper) return;
+    if (parent) {
+      parent.remove(helper);
     }
+    helper.geometry.dispose();
+    if (Array.isArray(helper.material)) {
+      for (const m of helper.material) m.dispose();
+    } else {
+      helper.material.dispose();
+    }
+  }
+
+  private clearSelectionHighlight(): void {
+    this.disposeLineHelper(this.selectionHelper, this.sceneGroup);
+    this.selectionHelper = null;
+  }
+
+  private clearMeasurementHelper(): void {
+    this.disposeLineHelper(this.measurementHelper, this.scene);
+    this.measurementHelper = null;
+  }
+
+  private updateMeasurementHelper(start: Vec3, end: Vec3): void {
+    this.clearMeasurementHelper();
+    if (!this.scene) return;
+
+    const geometry = new BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new Float32BufferAttribute([start.x, start.y, start.z, end.x, end.y, end.z], 3),
+    );
+    const material = new LineBasicMaterial({
+      color: 0xffab00,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const helper = new LineSegments(geometry, material);
+    helper.name = "measurement-helper";
+    helper.renderOrder = 999;
+    this.scene.add(helper);
+    this.measurementHelper = helper;
+  }
+
+  private handleMeasurementClick(clientX: number, clientY: number): void {
+    const ndc = this.pointerToNdc(clientX, clientY);
+    if (!ndc) return;
+    const point = this.pickSurfacePointAtNdc(ndc.ndcX, ndc.ndcY);
+    if (!point) return;
+
+    if (!this.measureStart) {
+      this.measureStart = point;
+      this.measureResult = null;
+      this.clearMeasurementHelper();
+      this.notifyMeasurementListeners();
+      this.requestRender();
+      return;
+    }
+
+    const start = this.measureStart;
+    const end = point;
+    const distance3D = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+    const deltaZ = end.z - start.z;
+    this.measureStart = null;
+    this.measureResult = { start, end, distance3D, deltaZ };
+    this.updateMeasurementHelper(start, end);
+    this.notifyMeasurementListeners();
+    this.requestRender();
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -616,6 +760,10 @@ export class Viewer {
     this.pointerDownPos = null;
 
     if (Math.hypot(dx, dy) < 5) {
+      if (this.measurementMode) {
+        this.handleMeasurementClick(event.clientX, event.clientY);
+        return;
+      }
       const picked = this.pickObjectAtPointer(event.clientX, event.clientY);
       this.selectObject(picked ? (picked.objectId ?? picked.id) : null);
     }
@@ -791,6 +939,9 @@ export class Viewer {
 
   private clearSceneGroup(): void {
     this.clearSelectionHighlight();
+    this.clearMeasurementHelper();
+    this.measureStart = null;
+    this.measureResult = null;
     if (!this.sceneGroup) return;
     while (this.sceneGroup.children.length > 0) {
       const child = this.sceneGroup.children[0];

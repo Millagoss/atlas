@@ -14,8 +14,11 @@ export type {
   RendererSettings,
   CameraDiagnostics,
   ObjectSelectionCallback,
+  MeasurementResult,
+  MeasurementCallback,
   ViewMode,
 } from "./viewer.js";
+export { exportSceneGroupToGLB } from "./export.js";
 export {
   DEFAULT_LIGHTING_CONFIG,
   configureRenderer,

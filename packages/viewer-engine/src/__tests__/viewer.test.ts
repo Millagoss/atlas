@@ -172,6 +172,10 @@ vi.mock("three", () => {
       add: vi.fn((obj: unknown) => {
         sceneChildren.push(obj);
       }),
+      remove: vi.fn((obj: unknown) => {
+        const idx = sceneChildren.indexOf(obj);
+        if (idx >= 0) sceneChildren.splice(idx, 1);
+      }),
       children: sceneChildren,
       traverse: vi.fn(),
     })),
@@ -1081,6 +1085,64 @@ describe("Viewer", () => {
       const camState = viewer.getCameraState();
       expect(camState?.isTransitioning).toBe(true);
 
+      viewer.dispose();
+    });
+
+    it("measures 3D distance between two surface clicks in measurementMode and clears cleanly", async () => {
+      const { Viewer } = await import("../viewer.js");
+
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      await expect(viewer.exportToGLB()).rejects.toThrow("No active scene to export.");
+
+      viewer.loadScene(makeScene());
+
+      const events: (number | null)[] = [];
+      const unsubscribe = viewer.addMeasurementListener((res) => {
+        events.push(res ? res.distance3D : null);
+      });
+
+      expect(viewer.isMeasurementMode()).toBe(false);
+      viewer.setMeasurementMode(true);
+      expect(viewer.isMeasurementMode()).toBe(true);
+
+      const listeners = (
+        canvas as unknown as { _listeners: Record<string, ((e: unknown) => void)[]> }
+      )._listeners;
+      const pointerDown = listeners["pointerdown"]?.[0];
+      const pointerUp = listeners["pointerup"]?.[0];
+
+      const mockMeshObj = { name: "depth-field", isMesh: true };
+
+      // First click at (0, 0, 0)
+      mockRaycastHits = [
+        { object: mockMeshObj, point: { x: 0, y: 0, z: 0 }, uv: { x: 0.5, y: 0.5 } },
+      ];
+      pointerDown?.({ button: 0, clientX: 200, clientY: 200 });
+      pointerUp?.({ button: 0, clientX: 200, clientY: 200 });
+      expect(viewer.getMeasurement()).toBeNull();
+
+      // Second click at (3, 4, 0) -> distance3D = 5
+      mockRaycastHits = [
+        { object: mockMeshObj, point: { x: 3, y: 4, z: 0 }, uv: { x: 0.6, y: 0.6 } },
+      ];
+      pointerDown?.({ button: 0, clientX: 250, clientY: 250 });
+      pointerUp?.({ button: 0, clientX: 250, clientY: 250 });
+
+      const result = viewer.getMeasurement();
+      expect(result).not.toBeNull();
+      expect(result?.distance3D).toBeCloseTo(5);
+      expect(result?.deltaZ).toBeCloseTo(0);
+      expect(events).toEqual([null, 5]);
+
+      viewer.clearMeasurement();
+      expect(viewer.getMeasurement()).toBeNull();
+      expect(events).toEqual([null, 5, null]);
+
+      unsubscribe();
+      mockRaycastHits = [];
       viewer.dispose();
     });
   });

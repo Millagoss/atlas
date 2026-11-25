@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { SpatialScene } from "@atlas/shared";
-import { createViewer, type Viewer, type ViewMode, type CameraPreset } from "@atlas/viewer-engine";
+import {
+  createViewer,
+  type Viewer,
+  type ViewMode,
+  type CameraPreset,
+  type MeasurementResult,
+} from "@atlas/viewer-engine";
 import { useSandbox } from "../../stores/sandbox";
 
 interface ViewerHostProps {
@@ -17,6 +23,9 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
   const [viewMode, setViewMode] = useState<ViewMode>("textured");
   const [depthScale, setDepthScale] = useState<number>(1.0);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
+  const [measurementMode, setMeasurementMode] = useState<boolean>(false);
+  const [measurement, setMeasurement] = useState<MeasurementResult | null>(null);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -28,6 +37,9 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
 
     const removeSelectionListener = viewer.addObjectSelectionListener((objectId) => {
       dispatch({ type: "SELECT_OBJECT", payload: objectId });
+    });
+    const removeMeasurementListener = viewer.addMeasurementListener((result) => {
+      setMeasurement(result);
     });
 
     const pollInterval = setInterval(() => {
@@ -41,6 +53,7 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
 
     return () => {
       removeSelectionListener();
+      removeMeasurementListener();
       clearInterval(pollInterval);
       dispatch({ type: "SET_CAMERA_STATE", payload: null });
       dispatch({ type: "SET_NAVIGATION_MODE", payload: null });
@@ -108,6 +121,34 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
     const next = !autoRotate;
     setAutoRotate(next);
     viewerRef.current?.setAutoRotate(next);
+  };
+
+  const handleToggleMeasurement = () => {
+    const next = !measurementMode;
+    setMeasurementMode(next);
+    viewerRef.current?.setMeasurementMode(next);
+  };
+
+  const handleClearMeasurement = () => {
+    viewerRef.current?.clearMeasurement();
+  };
+
+  const handleExportGLB = async () => {
+    const viewer = viewerRef.current;
+    if (!viewer || !spatialScene || isExporting) return;
+    setIsExporting(true);
+    try {
+      const buffer = await viewer.exportToGLB();
+      const blob = new Blob([buffer], { type: "model/gltf-binary" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `atlas-scene-${spatialScene.id.slice(0, 8)}.glb`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -231,8 +272,8 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
           />
         </div>
 
-        {/* Auto-Orbit Turntable */}
-        <div className="flex items-center">
+        {/* Auto-Orbit Turntable & Tools */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={handleToggleAutoRotate}
@@ -245,6 +286,30 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
           >
             {autoRotate ? "Auto-Orbit: ON" : "Auto-Orbit: OFF"}
           </button>
+          <button
+            type="button"
+            disabled={!spatialScene}
+            onClick={handleToggleMeasurement}
+            className={`rounded border px-2 py-0.5 text-xs transition-colors disabled:opacity-50 ${
+              measurementMode
+                ? "bg-amber-500 text-black border-amber-500 font-medium"
+                : "border-border bg-background text-muted-foreground hover:text-foreground"
+            }`}
+            title="Click two points on the 3D surface to measure 3D distance"
+          >
+            {measurementMode ? "Measure: ON" : "Measure"}
+          </button>
+          <button
+            type="button"
+            disabled={!spatialScene || isExporting}
+            onClick={() => {
+              void handleExportGLB();
+            }}
+            className="rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+            title="Export 3D scene as binary GLTF (.glb)"
+          >
+            {isExporting ? "Exporting..." : "Export GLB"}
+          </button>
         </div>
       </div>
 
@@ -255,9 +320,31 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
             Upload an image to render the scene
           </p>
         ) : (
-          <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-background/80 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm border shadow-sm">
-            Drag left mouse to orbit • Scroll to zoom • Right drag to pan
-          </div>
+          <>
+            {measurementMode || measurement ? (
+              <div className="absolute top-2 left-2 flex items-center gap-2 rounded bg-background/90 px-2.5 py-1 text-[11px] font-mono text-foreground backdrop-blur-sm border border-amber-500/40 shadow-sm">
+                {measurement ? (
+                  <>
+                    <span>
+                      {`3D Dist: ${measurement.distance3D.toFixed(3)}u (ΔZ: ${measurement.deltaZ.toFixed(3)}u)`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearMeasurement}
+                      className="text-[10px] underline text-muted-foreground hover:text-foreground"
+                    >
+                      Clear
+                    </button>
+                  </>
+                ) : (
+                  <span>Click two points on the 3D surface to measure</span>
+                )}
+              </div>
+            ) : null}
+            <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-background/80 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-sm border shadow-sm">
+              Drag left mouse to orbit • Scroll to zoom • Right drag to pan
+            </div>
+          </>
         )}
       </div>
     </div>
