@@ -461,6 +461,30 @@ export class Viewer {
     return findSceneObjectById(this.currentSpatialScene, this.selectedObjectId);
   }
 
+  /**
+   * Select a semantic scene object by ID and smoothly frame the camera onto its 3D bounds.
+   * Returns true if the object was found and focused, false otherwise.
+   */
+  focusObject(objectId: string): boolean {
+    if (this.disposed || !this.currentSpatialScene || !this.controls) {
+      return false;
+    }
+
+    const node = findSceneObjectById(this.currentSpatialScene, objectId);
+    if (!node) return false;
+
+    const bounds = this.computeNodeLocalBounds(node);
+    if (!bounds) return false;
+
+    this.selectObject(objectId);
+    this.controls.focusBounds(
+      { x: bounds.xMin, y: bounds.yMin, z: bounds.zMin * this.depthScale },
+      { x: bounds.xMax, y: bounds.yMax, z: bounds.zMax * this.depthScale },
+    );
+    this.requestRender();
+    return true;
+  }
+
   addObjectSelectionListener(callback: ObjectSelectionCallback): () => void {
     this.selectionListeners.add(callback);
     return () => {
@@ -511,9 +535,15 @@ export class Viewer {
     return this.pickObjectAtNdc(ndcX, ndcY);
   }
 
-  private updateSelectionHighlight(node: SpatialSceneNode): void {
-    this.clearSelectionHighlight();
-    if (!this.sceneGroup || !this.currentSpatialScene || !node.bounds) return;
+  private computeNodeLocalBounds(node: SpatialSceneNode): {
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+    zMin: number;
+    zMax: number;
+  } | null {
+    if (!this.currentSpatialScene || !node.bounds) return null;
 
     const { width, height } = this.currentSpatialScene.dimensions;
     const aspect = width / Math.max(height, 1);
@@ -525,18 +555,27 @@ export class Viewer {
     const yMax = 0.5 - by;
 
     const verticalScale = this.verticalScale;
-    let zMin: number;
-    let zMax: number;
+    const zMin = node.depth ? (node.depth.min - 0.5) * verticalScale - 0.01 : -0.5 * verticalScale;
+    const zMax = node.depth ? (node.depth.max - 0.5) * verticalScale + 0.01 : 0.5 * verticalScale;
 
-    if (node.depth) {
-      zMin = (node.depth.min - 0.5) * verticalScale - 0.01;
-      zMax = (node.depth.max - 0.5) * verticalScale + 0.01;
-    } else {
-      zMin = -0.5 * verticalScale;
-      zMax = 0.5 * verticalScale;
-    }
+    return { xMin, xMax, yMin, yMax, zMin, zMax };
+  }
 
-    const geometry = createBoundingBoxLineGeometry(xMin, yMin, zMin, xMax, yMax, zMax);
+  private updateSelectionHighlight(node: SpatialSceneNode): void {
+    this.clearSelectionHighlight();
+    if (!this.sceneGroup) return;
+
+    const bounds = this.computeNodeLocalBounds(node);
+    if (!bounds) return;
+
+    const geometry = createBoundingBoxLineGeometry(
+      bounds.xMin,
+      bounds.yMin,
+      bounds.zMin,
+      bounds.xMax,
+      bounds.yMax,
+      bounds.zMax,
+    );
     const material = new LineBasicMaterial({
       color: 0x00e5ff,
       depthTest: false,

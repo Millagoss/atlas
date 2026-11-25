@@ -1031,6 +1031,58 @@ describe("Viewer", () => {
       mockRaycastHits = [];
       viewer.dispose();
     });
+
+    it("focusObject selects object and frames camera onto its 3D bounds", async () => {
+      const { Viewer } = await import("../viewer.js");
+
+      const canvas = makeCanvas() as unknown as HTMLCanvasElement;
+      const viewer = new Viewer({ canvas });
+      viewer.initialize();
+
+      expect(viewer.focusObject("analysis:chair:1")).toBe(false);
+
+      const semanticScene = makeScene({
+        dimensions: { width: 800, height: 600 },
+        root: makeSceneNode({
+          id: "root-1",
+          name: "root",
+          kind: "root",
+          children: [
+            makeSceneNode({
+              id: "cat-structure",
+              kind: "category",
+              children: [
+                makeSceneNode({
+                  id: "obj-chair",
+                  kind: "object",
+                  objectId: "analysis:chair:1",
+                  label: "chair",
+                  category: "structure",
+                  bounds: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+                  centroid: { x: 0.5, y: 0.5 },
+                  depth: { min: 0.2, max: 0.4, mean: 0.3 },
+                  confidence: 0.9,
+                  coverage: 0.25,
+                  regionIds: ["r1"],
+                }),
+              ],
+            }),
+          ],
+        }),
+      });
+
+      viewer.loadScene(semanticScene);
+      expect(viewer.focusObject("non-existent")).toBe(false);
+
+      const focused = viewer.focusObject("analysis:chair:1");
+      expect(focused).toBe(true);
+      expect(viewer.getSelectedObjectId()).toBe("analysis:chair:1");
+
+      const camState = viewer.getCameraState();
+      expect(camState?.isTransitioning).toBe(true);
+
+      viewer.dispose();
+    });
   });
 
   describe("3D Controls, Depth Extrusion & View Modes", () => {

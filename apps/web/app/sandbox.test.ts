@@ -494,15 +494,63 @@ describe("sandbox state store", () => {
     expect(deselected.selectedObjectId).toBeNull();
   });
 
-  it("RESET clears selectedObjectId back to null", () => {
+  it("SET_CATEGORY_FILTER updates activeCategoryFilter", () => {
+    expect(initialState.activeCategoryFilter).toBe("all");
+
+    const filtered = sandboxReducer(initialState, {
+      type: "SET_CATEGORY_FILTER",
+      payload: "structure",
+    });
+    expect(filtered.activeCategoryFilter).toBe("structure");
+
+    const resetFilter = sandboxReducer(filtered, {
+      type: "SET_CATEGORY_FILTER",
+      payload: "all",
+    });
+    expect(resetFilter.activeCategoryFilter).toBe("all");
+  });
+
+  it("FOCUS_OBJECT selects object and increments focusObjectRequest nonce", () => {
+    expect(initialState.focusObjectRequest).toBeNull();
+
+    const first = sandboxReducer(initialState, {
+      type: "FOCUS_OBJECT",
+      payload: "analysis-1:object:1:0",
+    });
+    expect(first.selectedObjectId).toBe("analysis-1:object:1:0");
+    expect(first.focusObjectRequest).toEqual({
+      objectId: "analysis-1:object:1:0",
+      nonce: 1,
+    });
+
+    const second = sandboxReducer(first, {
+      type: "FOCUS_OBJECT",
+      payload: "analysis-1:object:1:0",
+    });
+    expect(second.focusObjectRequest).toEqual({
+      objectId: "analysis-1:object:1:0",
+      nonce: 2,
+    });
+  });
+
+  it("RESET clears selectedObjectId, activeCategoryFilter, and focusObjectRequest", () => {
     const selected = sandboxReducer(initialState, {
       type: "SELECT_OBJECT",
       payload: "analysis-1:object:1:0",
     });
-    expect(selected.selectedObjectId).toBe("analysis-1:object:1:0");
+    const filtered = sandboxReducer(selected, {
+      type: "SET_CATEGORY_FILTER",
+      payload: "vegetation",
+    });
+    const focused = sandboxReducer(filtered, {
+      type: "FOCUS_OBJECT",
+      payload: "analysis-1:object:1:0",
+    });
 
-    const reset = sandboxReducer(selected, { type: "RESET" });
+    const reset = sandboxReducer(focused, { type: "RESET" });
     expect(reset.selectedObjectId).toBeNull();
+    expect(reset.activeCategoryFilter).toBe("all");
+    expect(reset.focusObjectRequest).toBeNull();
   });
 
   it("unknown action returns state unchanged", () => {

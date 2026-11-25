@@ -1,8 +1,15 @@
+import type { SceneObjectCategory } from "@atlas/shared";
 import { useSandbox } from "../../stores/sandbox";
 
 export function SceneObjectsPanel() {
   const { state, dispatch } = useSandbox();
-  const { sceneObjectsAsset, isProcessing, ingestionError, selectedObjectId } = state;
+  const {
+    sceneObjectsAsset,
+    isProcessing,
+    ingestionError,
+    selectedObjectId,
+    activeCategoryFilter,
+  } = state;
 
   const status = (() => {
     if (isProcessing) return "running";
@@ -12,11 +19,15 @@ export function SceneObjectsPanel() {
   })();
 
   const objects = sceneObjectsAsset?.objects ?? [];
-  const categoryCounts = new Map<string, number>();
+  const categoryCounts = new Map<SceneObjectCategory, number>();
   for (const obj of objects) {
     categoryCounts.set(obj.category, (categoryCounts.get(obj.category) ?? 0) + 1);
   }
   const categoryCount = categoryCounts.size;
+  const filteredObjects =
+    activeCategoryFilter === "all"
+      ? objects
+      : objects.filter((obj) => obj.category === activeCategoryFilter);
 
   const categoryBreakdown =
     categoryCounts.size > 0
@@ -69,13 +80,56 @@ export function SceneObjectsPanel() {
             </div>
 
             {objects.length > 0 ? (
-              <div className="mt-1 space-y-1.5 border-t pt-2">
+              <div className="mt-1 space-y-2 border-t pt-2">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>Interactive Objects</span>
-                  <span>{objects.length} detected</span>
+                  <span>
+                    {filteredObjects.length === objects.length
+                      ? `${String(objects.length)} detected`
+                      : `${String(filteredObjects.length)} of ${String(objects.length)} shown`}
+                  </span>
                 </div>
+                {categoryCounts.size > 1 ? (
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="Category filter">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dispatch({ type: "SET_CATEGORY_FILTER", payload: "all" });
+                      }}
+                      className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        activeCategoryFilter === "all"
+                          ? "bg-foreground text-background"
+                          : "bg-muted text-muted-foreground hover:bg-muted/80"
+                      }`}
+                    >
+                      {`All (${String(objects.length)})`}
+                    </button>
+                    {Array.from(categoryCounts.entries()).map(([category, count]) => {
+                      const isActive = activeCategoryFilter === category;
+                      return (
+                        <button
+                          key={category}
+                          type="button"
+                          onClick={() => {
+                            dispatch({
+                              type: "SET_CATEGORY_FILTER",
+                              payload: isActive ? "all" : category,
+                            });
+                          }}
+                          className={`rounded px-2 py-0.5 text-[10px] font-medium capitalize transition-colors ${
+                            isActive
+                              ? "bg-foreground text-background"
+                              : "bg-muted text-muted-foreground hover:bg-muted/80"
+                          }`}
+                        >
+                          {`${category} (${String(count)})`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                  {objects.map((obj) => {
+                  {filteredObjects.map((obj) => {
                     const isSelected = obj.id === selectedObjectId;
                     return (
                       <button
@@ -113,15 +167,26 @@ export function SceneObjectsPanel() {
                       {selectedObject.category}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dispatch({ type: "SELECT_OBJECT", payload: null });
-                    }}
-                    className="text-[11px] text-muted-foreground hover:text-foreground font-medium underline"
-                  >
-                    Deselect
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dispatch({ type: "FOCUS_OBJECT", payload: selectedObject.id });
+                      }}
+                      className="rounded bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/25 transition-colors"
+                    >
+                      Focus Camera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dispatch({ type: "SELECT_OBJECT", payload: null });
+                      }}
+                      className="text-[11px] text-muted-foreground hover:text-foreground font-medium underline"
+                    >
+                      Deselect
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-x-2 gap-y-1">
                   <span className="text-muted-foreground">Object ID</span>

@@ -61,6 +61,12 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
 
   useEffect(() => {
     const viewer = viewerRef.current;
+    if (!viewer || !state.focusObjectRequest) return;
+    viewer.focusObject(state.focusObjectRequest.objectId);
+  }, [state.focusObjectRequest]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
     if (!viewer) return;
 
     if (!spatialScene) {

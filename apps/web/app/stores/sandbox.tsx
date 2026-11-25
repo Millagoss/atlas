@@ -3,6 +3,7 @@ import type {
   AnyAsset,
   DepthAsset,
   SceneAnalysisAsset,
+  SceneObjectCategory,
   SceneObjectCollectionAsset,
   SemanticAsset,
   SpatialScene,
@@ -74,6 +75,10 @@ export interface SandboxState {
   viewerDiagnostics: ViewerDiagnostics | null;
   /** Currently selected canonical scene object ID, or null if unselected. */
   selectedObjectId: string | null;
+  /** Active category filter for the Scene Objects panel ("all" or a category). */
+  activeCategoryFilter: SceneObjectCategory | "all";
+  /** Monotonic request to focus the 3D viewer camera on a scene object. */
+  focusObjectRequest: { readonly objectId: string; readonly nonce: number } | null;
 }
 
 export type SandboxAction =
@@ -104,6 +109,8 @@ export type SandboxAction =
   | { type: "SET_NAVIGATION_MODE"; payload: NavigationMode | null }
   | { type: "SET_VIEWER_DIAGNOSTICS"; payload: ViewerDiagnostics | null }
   | { type: "SELECT_OBJECT"; payload: string | null }
+  | { type: "SET_CATEGORY_FILTER"; payload: SceneObjectCategory | "all" }
+  | { type: "FOCUS_OBJECT"; payload: string }
   | { type: "RESET" };
 
 export const initialState: SandboxState = {
@@ -129,6 +136,8 @@ export const initialState: SandboxState = {
   navigationMode: null,
   viewerDiagnostics: null,
   selectedObjectId: null,
+  activeCategoryFilter: "all",
+  focusObjectRequest: null,
 };
 
 export function sandboxReducer(state: SandboxState, action: SandboxAction): SandboxState {
@@ -192,6 +201,17 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, viewerDiagnostics: action.payload };
     case "SELECT_OBJECT":
       return { ...state, selectedObjectId: action.payload };
+    case "SET_CATEGORY_FILTER":
+      return { ...state, activeCategoryFilter: action.payload };
+    case "FOCUS_OBJECT":
+      return {
+        ...state,
+        selectedObjectId: action.payload,
+        focusObjectRequest: {
+          objectId: action.payload,
+          nonce: (state.focusObjectRequest?.nonce ?? 0) + 1,
+        },
+      };
     case "RESET":
       return initialState;
     default:

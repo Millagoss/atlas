@@ -11,6 +11,7 @@ import {
   computeFramingParams,
   type BoundingBoxDimensions,
   type FramingParams,
+  type Vec3,
   DEFAULT_FRAMING_PHI,
   DEFAULT_FRAMING_THETA,
 } from "./framing.js";
@@ -286,6 +287,38 @@ export class CameraControls {
     }
 
     console.log("[Atlas Viewer] Camera Reset");
+  }
+
+  /**
+   * Smoothly frame the camera onto an arbitrary 3D bounding box without
+   * overwriting `lastFraming` (so `resetCamera()` still restores the full scene).
+   */
+  focusBounds(min: Vec3, max: Vec3): void {
+    if (this.disposed) return;
+
+    this.interruptTransition();
+
+    const viewportAspect = this.domElement.clientWidth / Math.max(this.domElement.clientHeight, 1);
+    const framing = computeFramingParams(
+      min,
+      max,
+      this.camera.fov,
+      viewportAspect,
+      this.spherical.phi,
+      this.spherical.theta,
+    );
+
+    const clampedDistance = MathUtils.clamp(
+      framing.distance,
+      this.getEffectiveMinDistance(),
+      this.getEffectiveMaxDistance(),
+    );
+    this.transitionToFraming({
+      ...framing,
+      distance: clampedDistance,
+    });
+
+    console.log("[Atlas Viewer] Camera Focused on Bounds");
   }
 
   setPreset(preset: CameraPreset): void {
