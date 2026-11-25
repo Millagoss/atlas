@@ -533,6 +533,19 @@ describe("sandbox state store", () => {
     });
   });
 
+  it("SET_OBJECT_GROUPING_MODE updates objectGroupingMode", () => {
+    expect(initialState.objectGroupingMode).toBe("individual");
+
+    const grouped = sandboxReducer(initialState, {
+      type: "SET_OBJECT_GROUPING_MODE",
+      payload: "grouped",
+    });
+    expect(grouped.objectGroupingMode).toBe("grouped");
+
+    const reset = sandboxReducer(grouped, { type: "RESET" });
+    expect(reset.objectGroupingMode).toBe("individual");
+  });
+
   it("RESET clears selectedObjectId, activeCategoryFilter, and focusObjectRequest", () => {
     const selected = sandboxReducer(initialState, {
       type: "SELECT_OBJECT",

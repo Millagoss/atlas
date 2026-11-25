@@ -8,6 +8,7 @@ import {
   createSceneAnalyzer,
   createSceneBuilder,
   createSceneObjectAssembler,
+  createGroupedSceneObjectAssembler,
 } from "@atlas/scene-engine";
 import {
   createIngestionPipeline,
@@ -23,6 +24,7 @@ export interface AtlasServices {
   readonly segmentationProvider: SegmentationProvider;
   readonly sceneAnalyzer: SceneAnalyzer;
   readonly sceneObjectAssembler: SceneObjectAssembler;
+  readonly groupedSceneObjectAssembler: SceneObjectAssembler;
   readonly sceneBuilder: SpatialSceneBuilder;
 }
 
@@ -34,6 +36,7 @@ export function AtlasServicesProvider({ children }: { children: ReactNode }) {
     const segmentationProvider = createMockSegmentationProvider();
     const sceneAnalyzer = createSceneAnalyzer();
     const sceneObjectAssembler = createSceneObjectAssembler();
+    const groupedSceneObjectAssembler = createGroupedSceneObjectAssembler();
     const sceneBuilder = createSceneBuilder();
     const pipeline = createIngestionPipeline({
       depthProvider,
@@ -51,6 +54,7 @@ export function AtlasServicesProvider({ children }: { children: ReactNode }) {
       segmentationProvider,
       sceneAnalyzer,
       sceneObjectAssembler,
+      groupedSceneObjectAssembler,
       sceneBuilder,
     };
   }, []);

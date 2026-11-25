@@ -20,6 +20,9 @@ export interface LogEntry {
   readonly message: string;
 }
 
+/** Scene object assembly mode: 1:1 region mapping or multi-region grouping. */
+export type ObjectGroupingMode = "individual" | "grouped";
+
 /** Lifecycle status of the most recent pipeline execution. */
 export type PipelineStatus = "idle" | "running" | "completed" | "failed";
 
@@ -79,6 +82,8 @@ export interface SandboxState {
   activeCategoryFilter: SceneObjectCategory | "all";
   /** Monotonic request to focus the 3D viewer camera on a scene object. */
   focusObjectRequest: { readonly objectId: string; readonly nonce: number } | null;
+  /** Whether scene objects are assembled 1:1 per region or grouped across adjacent regions. */
+  objectGroupingMode: ObjectGroupingMode;
 }
 
 export type SandboxAction =
@@ -111,6 +116,7 @@ export type SandboxAction =
   | { type: "SELECT_OBJECT"; payload: string | null }
   | { type: "SET_CATEGORY_FILTER"; payload: SceneObjectCategory | "all" }
   | { type: "FOCUS_OBJECT"; payload: string }
+  | { type: "SET_OBJECT_GROUPING_MODE"; payload: ObjectGroupingMode }
   | { type: "RESET" };
 
 export const initialState: SandboxState = {
@@ -138,6 +144,7 @@ export const initialState: SandboxState = {
   selectedObjectId: null,
   activeCategoryFilter: "all",
   focusObjectRequest: null,
+  objectGroupingMode: "individual",
 };
 
 export function sandboxReducer(state: SandboxState, action: SandboxAction): SandboxState {
@@ -212,6 +219,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
           nonce: (state.focusObjectRequest?.nonce ?? 0) + 1,
         },
       };
+    case "SET_OBJECT_GROUPING_MODE":
+      return { ...state, objectGroupingMode: action.payload };
     case "RESET":
       return initialState;
     default:

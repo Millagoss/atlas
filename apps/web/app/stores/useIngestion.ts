@@ -38,8 +38,10 @@ function extractEventErrorMessage(data: unknown): string | undefined {
 export function useIngestion() {
   const services = useAtlasServices();
   const { state, dispatch } = useSandbox();
-  const { registry, pipeline, extractor } = services;
+  const { registry, pipeline, extractor, groupedSceneObjectAssembler, sceneBuilder } = services;
   const stageStartTimes = useRef<Map<string, number>>(new Map());
+  const groupingModeRef = useRef(state.objectGroupingMode);
+  groupingModeRef.current = state.objectGroupingMode;
 
   // Mirror pipeline lifecycle events (per-stage logs + status) into the sandbox.
   // `dispatch` from useReducer is stable, so this effect wires listeners once.
@@ -127,7 +129,14 @@ export function useIngestion() {
       const result = await ingestImage(file, { registry, pipeline, extractor, logger });
 
       if (result.ok) {
-        const { asset, previewUrl, depth, semantic, analysis, sceneObjects, scene } = result.data;
+        const { asset, previewUrl, depth, semantic, analysis } = result.data;
+        let { sceneObjects, scene } = result.data;
+
+        if (groupingModeRef.current === "grouped") {
+          sceneObjects = await groupedSceneObjectAssembler.assemble(analysis);
+          scene = await sceneBuilder.build(asset, depth, sceneObjects);
+        }
+
         dispatch({ type: "SET_ORIGINAL_IMAGE", payload: previewUrl });
         dispatch({ type: "SET_CURRENT_ASSET", payload: asset });
         dispatch({ type: "SET_ASSET_ID", payload: asset.id });
@@ -152,7 +161,7 @@ export function useIngestion() {
       dispatch({ type: "SET_PROCESSING", payload: false });
       return result;
     },
-    [registry, pipeline, extractor, dispatch],
+    [registry, pipeline, extractor, groupedSceneObjectAssembler, sceneBuilder, dispatch],
   );
 
   return { ingest, isProcessing: state.isProcessing };

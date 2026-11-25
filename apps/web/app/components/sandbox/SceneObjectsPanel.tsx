@@ -1,15 +1,37 @@
 import type { SceneObjectCategory } from "@atlas/shared";
-import { useSandbox } from "../../stores/sandbox";
+import { useAtlasServices } from "../../stores/atlas";
+import { useSandbox, type ObjectGroupingMode } from "../../stores/sandbox";
 
 export function SceneObjectsPanel() {
+  const services = useAtlasServices();
   const { state, dispatch } = useSandbox();
   const {
     sceneObjectsAsset,
+    sceneAnalysisAsset,
+    depthAsset,
+    currentAsset,
     isProcessing,
     ingestionError,
     selectedObjectId,
     activeCategoryFilter,
+    objectGroupingMode,
   } = state;
+
+  const handleGroupingModeChange = async (mode: ObjectGroupingMode) => {
+    if (mode === objectGroupingMode) return;
+    dispatch({ type: "SET_OBJECT_GROUPING_MODE", payload: mode });
+
+    if (sceneAnalysisAsset && depthAsset && currentAsset?.type === "image") {
+      const assembler =
+        mode === "grouped" ? services.groupedSceneObjectAssembler : services.sceneObjectAssembler;
+      const nextObjects = await assembler.assemble(sceneAnalysisAsset);
+      const nextScene = await services.sceneBuilder.build(currentAsset, depthAsset, nextObjects);
+      dispatch({ type: "SELECT_OBJECT", payload: null });
+      dispatch({ type: "SET_CATEGORY_FILTER", payload: "all" });
+      dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: nextObjects });
+      dispatch({ type: "SET_SPATIAL_SCENE", payload: nextScene });
+    }
+  };
 
   const status = (() => {
     if (isProcessing) return "running";
@@ -50,7 +72,32 @@ export function SceneObjectsPanel() {
 
   return (
     <div className="rounded-lg border bg-card p-4">
-      <h2 className="mb-3 text-sm font-semibold text-foreground">Scene Objects</h2>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">Scene Objects</h2>
+        <div
+          className="inline-flex rounded-md border bg-muted p-0.5 text-[10px] font-medium"
+          role="group"
+          aria-label="Object grouping mode"
+        >
+          {(["individual", "grouped"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              disabled={isProcessing}
+              onClick={() => {
+                void handleGroupingModeChange(mode);
+              }}
+              className={`rounded px-2 py-0.5 capitalize transition-colors ${
+                objectGroupingMode === mode
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="flex min-h-[200px] flex-col gap-3 rounded-md border border-dashed bg-muted/50 p-4">
         {sceneObjectsAsset ? (
           <>
