@@ -12,9 +12,10 @@ import { useSandbox } from "../../stores/sandbox";
 interface ViewerHostProps {
   spatialScene: SpatialScene | null;
   textureUrl?: string | null;
+  fullHeight?: boolean;
 }
 
-export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
+export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: ViewerHostProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
   const previousSceneIdRef = useRef<string | null>(null);
@@ -152,7 +153,13 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
   };
 
   return (
-    <div className="rounded-lg border bg-card p-4 space-y-3">
+    <div
+      className={
+        fullHeight
+          ? "flex h-full flex-col gap-3 rounded-lg border bg-card p-3"
+          : "rounded-lg border bg-card p-4 space-y-3"
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">Runtime Viewer</h2>
@@ -313,8 +320,15 @@ export function ViewerHost({ spatialScene, textureUrl }: ViewerHostProps) {
         </div>
       </div>
 
-      <div className="relative flex min-h-[340px] items-center justify-center rounded-md border border-dashed bg-muted/50 p-0 overflow-hidden">
-        <canvas ref={canvasRef} className="w-full h-full min-h-[340px]" />
+      <div
+        className={`relative flex items-center justify-center rounded-md border border-dashed bg-muted/50 p-0 overflow-hidden ${
+          fullHeight ? "flex-1 min-h-0" : "min-h-[340px]"
+        }`}
+      >
+        <canvas
+          ref={canvasRef}
+          className={fullHeight ? "w-full h-full" : "w-full h-full min-h-[340px]"}
+        />
         {!spatialScene ? (
           <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
             Upload an image to render the scene

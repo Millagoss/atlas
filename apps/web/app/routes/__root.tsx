@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Outlet, createRootRoute, HeadContent, Scripts } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
+import { SandboxProvider } from "../stores/sandbox";
+import { AtlasServicesProvider } from "../stores/atlas";
 import "../globals.css";
 
 export const Route = createRootRoute({
@@ -20,7 +22,11 @@ export const Route = createRootRoute({
 function RootComponent() {
   return (
     <RootDocument>
-      <Outlet />
+      <SandboxProvider>
+        <AtlasServicesProvider>
+          <Outlet />
+        </AtlasServicesProvider>
+      </SandboxProvider>
       <TanStackRouterDevtools position="bottom-right" />
     </RootDocument>
   );

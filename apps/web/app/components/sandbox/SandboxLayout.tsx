@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { useSandbox } from "../../stores/sandbox";
 import { DevToolbar } from "./DevToolbar";
 import { LogsPanel } from "./LogsPanel";
@@ -31,7 +32,13 @@ export function SandboxLayout() {
             <h1 className="text-2xl font-bold tracking-tight">Developer Sandbox</h1>
             <p className="text-sm text-muted-foreground">Atlas Spatial Pipeline Inspector</p>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <Link
+              to="/studio"
+              className="rounded-md border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
+            >
+              Open Studio
+            </Link>
             <ImageUploader />
             <DevToolbar />
           </div>

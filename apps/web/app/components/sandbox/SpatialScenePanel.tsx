@@ -1,4 +1,5 @@
 import { useSandbox } from "../../stores/sandbox";
+import { downloadSpatialSceneJson } from "../../utils/export";
 
 function displayValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -12,17 +13,7 @@ export function SpatialScenePanel() {
 
   const handleExportJson = () => {
     if (!spatialScene) return;
-    const payload = {
-      spatialScene,
-      sceneObjects: sceneObjectsAsset,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `atlas-scene-${spatialScene.id.slice(0, 8)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadSpatialSceneJson(spatialScene, sceneObjectsAsset);
   };
 
   return (

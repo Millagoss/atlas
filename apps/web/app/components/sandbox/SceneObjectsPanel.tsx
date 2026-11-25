@@ -1,37 +1,17 @@
 import type { SceneObjectCategory } from "@atlas/shared";
-import { useAtlasServices } from "../../stores/atlas";
-import { useSandbox, type ObjectGroupingMode } from "../../stores/sandbox";
+import { useSandbox } from "../../stores/sandbox";
+import { useObjectGrouping } from "../../stores/useObjectGrouping";
 
 export function SceneObjectsPanel() {
-  const services = useAtlasServices();
   const { state, dispatch } = useSandbox();
+  const { objectGroupingMode, setGroupingMode } = useObjectGrouping();
   const {
     sceneObjectsAsset,
-    sceneAnalysisAsset,
-    depthAsset,
-    currentAsset,
     isProcessing,
     ingestionError,
     selectedObjectId,
     activeCategoryFilter,
-    objectGroupingMode,
   } = state;
-
-  const handleGroupingModeChange = async (mode: ObjectGroupingMode) => {
-    if (mode === objectGroupingMode) return;
-    dispatch({ type: "SET_OBJECT_GROUPING_MODE", payload: mode });
-
-    if (sceneAnalysisAsset && depthAsset && currentAsset?.type === "image") {
-      const assembler =
-        mode === "grouped" ? services.groupedSceneObjectAssembler : services.sceneObjectAssembler;
-      const nextObjects = await assembler.assemble(sceneAnalysisAsset);
-      const nextScene = await services.sceneBuilder.build(currentAsset, depthAsset, nextObjects);
-      dispatch({ type: "SELECT_OBJECT", payload: null });
-      dispatch({ type: "SET_CATEGORY_FILTER", payload: "all" });
-      dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: nextObjects });
-      dispatch({ type: "SET_SPATIAL_SCENE", payload: nextScene });
-    }
-  };
 
   const status = (() => {
     if (isProcessing) return "running";
@@ -85,7 +65,7 @@ export function SceneObjectsPanel() {
               type="button"
               disabled={isProcessing}
               onClick={() => {
-                void handleGroupingModeChange(mode);
+                void setGroupingMode(mode);
               }}
               className={`rounded px-2 py-0.5 capitalize transition-colors ${
                 objectGroupingMode === mode
