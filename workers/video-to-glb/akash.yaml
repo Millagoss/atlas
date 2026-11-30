@@ -1,0 +1,45 @@
+version: "2.0"
+
+services:
+  atlas-worker:
+    image: ghcr.io/millagoss/atlas-video-worker:REPLACE_WITH_IMAGE_TAG
+    env:
+      - ATLAS_MAX_FRAMES=8
+    expose:
+      - port: 8000
+        as: 80
+        to:
+          - global: true
+        http_options:
+          max_body_size: 8388608
+          next_tries: 1
+
+profiles:
+  compute:
+    atlas-worker:
+      resources:
+        cpu:
+          units: 4
+        memory:
+          size: 16Gi
+        storage:
+          - size: 20Gi
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              nvidia:
+                - model: v100
+                  ram: 32Gi
+  placement:
+    dcloud:
+      pricing:
+        atlas-worker:
+          denom: uact
+          amount: 1000
+
+deployment:
+  atlas-worker:
+    dcloud:
+      profile: atlas-worker
+      count: 1

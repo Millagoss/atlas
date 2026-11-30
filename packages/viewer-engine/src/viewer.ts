@@ -27,6 +27,12 @@ import {
   type NavigationCallback,
 } from "./camera-controls.js";
 import { validateSceneOrientation, formatOrientationResult } from "./orientation.js";
+import {
+  GLB_ORIGINAL_MATERIAL_KEY,
+  extractGlbSource,
+  loadGlbModel,
+  resolveGlbViewModeMaterial,
+} from "./glb.js";
 import { exportSceneGroupToGLB } from "./export.js";
 import type { Vec3 } from "./framing.js";
 import {
@@ -136,6 +142,7 @@ export class Viewer {
   private viewMode: ViewMode = "textured";
   private depthScale = 1.0;
   private verticalScale = 0.65;
+  private isGlbScene = false;
 
   private readonly onNavigation: NavigationCallback = () => {
     this.requestRender();
@@ -224,6 +231,7 @@ export class Viewer {
 
   private setScene(spatialScene: SpatialScene, textureUrl?: string): void {
     this.currentSpatialScene = spatialScene;
+    this.isGlbScene = extractGlbSource(spatialScene.metadata) !== null;
     this.clearSceneGroup();
     if (!this.sceneGroup) return;
 
@@ -249,9 +257,11 @@ export class Viewer {
     }
 
     this.buildSceneGraph(spatialScene, this.sceneGroup);
-    this.sceneGroup.scale.z = this.depthScale;
+    this.sceneGroup.scale.z = this.isGlbScene ? 1.0 : this.depthScale;
     this.validateAndLogOrientation(spatialScene);
-    this.applyTexture(textureUrl ?? this.config.textureUrl);
+    if (!this.isGlbScene) {
+      this.applyTexture(textureUrl ?? this.config.textureUrl);
+    }
 
     if (this.selectedObjectId) {
       const node = findSceneObjectById(spatialScene, this.selectedObjectId);
@@ -423,7 +433,7 @@ export class Viewer {
 
   setDepthScale(scale: number): void {
     this.depthScale = Math.max(0.1, Math.min(5.0, scale));
-    if (this.sceneGroup?.scale) {
+    if (this.sceneGroup?.scale && !this.isGlbScene) {
       this.sceneGroup.scale.z = this.depthScale;
     }
     this.requestRender();
@@ -881,6 +891,20 @@ export class Viewer {
 
   private updateMeshMaterials(texture: Texture | null): void {
     if (!this.sceneGroup) return;
+    const disposeMat = (m: Material) => {
+      if ("map" in m && m.map) {
+        (m as { map: unknown }).map = null;
+      }
+      m.dispose();
+    };
+    const disposeMaterialEntry = (mat: Material | Material[]) => {
+      if (Array.isArray(mat)) {
+        for (const m of mat) disposeMat(m);
+      } else {
+        disposeMat(mat);
+      }
+    };
+
     this.sceneGroup.traverse((obj) => {
       if (!(obj instanceof Mesh)) return;
       const mesh = obj as Mesh;
@@ -888,17 +912,16 @@ export class Viewer {
       if (nodeName === "image-plane" && !this.config.showImagePlane) return;
 
       const oldMat = mesh.material;
-      mesh.material = this.createMaterialForMesh(texture);
-      const disposeMat = (m: Material) => {
-        if ("map" in m && m.map) {
-          (m as { map: unknown }).map = null;
+      const glbOriginalMat = mesh.userData[GLB_ORIGINAL_MATERIAL_KEY] as
+        Material | Material[] | undefined;
+      if (glbOriginalMat) {
+        if (oldMat !== glbOriginalMat) {
+          disposeMaterialEntry(oldMat);
         }
-        m.dispose();
-      };
-      if (Array.isArray(oldMat)) {
-        for (const m of oldMat) disposeMat(m);
+        mesh.material = resolveGlbViewModeMaterial(glbOriginalMat, this.viewMode);
       } else {
-        disposeMat(oldMat);
+        mesh.material = this.createMaterialForMesh(texture);
+        disposeMaterialEntry(oldMat);
       }
 
       if (this.shadowsEnabled && nodeName !== "image-plane") {
@@ -943,6 +966,27 @@ export class Viewer {
     this.measureStart = null;
     this.measureResult = null;
     if (!this.sceneGroup) return;
+
+    this.sceneGroup.traverse((obj) => {
+      if (!(obj instanceof Mesh)) return;
+      const mesh = obj as Mesh;
+      const originalMat = mesh.userData[GLB_ORIGINAL_MATERIAL_KEY] as
+        Material | Material[] | undefined;
+      if (originalMat) {
+        if (mesh.material !== originalMat) {
+          const mats: Material[] = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if ("map" in m && m.map) {
+              (m as { map: unknown }).map = null;
+            }
+            m.dispose();
+          }
+          mesh.material = originalMat;
+        }
+        mesh.userData[GLB_ORIGINAL_MATERIAL_KEY] = undefined;
+      }
+    });
+
     while (this.sceneGroup.children.length > 0) {
       const child = this.sceneGroup.children[0];
       if (child) {
@@ -1019,6 +1063,8 @@ export class Viewer {
         }
         group.add(mesh);
       }
+    } else if (node.name === "reconstructed-glb") {
+      void this.attachGlbToGroup(group, spatialScene);
     } else if (
       node.kind === "category" ||
       node.kind === "object" ||
@@ -1045,6 +1091,38 @@ export class Viewer {
     }
 
     return group;
+  }
+
+  private async attachGlbToGroup(targetGroup: Group, spatialScene: SpatialScene): Promise<void> {
+    const source = extractGlbSource(spatialScene.metadata);
+    if (!source) return;
+
+    try {
+      const loadedScene = await loadGlbModel(source);
+      if (this.disposed || this.currentSpatialScene?.id !== spatialScene.id) {
+        this.disposeObject(loadedScene);
+        return;
+      }
+
+      if (this.shadowsEnabled) {
+        loadedScene.traverse((obj) => {
+          if (obj instanceof Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+      }
+
+      targetGroup.add(loadedScene);
+      if (this.viewMode !== "textured") {
+        this.updateMeshMaterials(this.sceneTexture);
+      }
+      this.frameScene();
+      this.requestRender();
+      console.log("[Atlas Viewer] GLB Scene Loaded");
+    } catch (err) {
+      console.error("[Atlas Viewer] Failed to load GLB scene:", err);
+    }
   }
 
   private getLayerGeometry(
