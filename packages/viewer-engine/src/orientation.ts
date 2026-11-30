@@ -42,15 +42,21 @@ function meanNormalZ(normals: unknown): number | null {
 export function validateSceneOrientation(scene: SpatialScene): OrientationValidationResult {
   const issues: OrientationIssue[] = [];
   const meta = scene.metadata;
-  const isGlbScene = Boolean(meta["glbBytes"] ?? meta["glbUrl"] ?? meta["meshAssetId"]);
+  const isReconstructedScene = Boolean(
+    meta["splatBytes"] ??
+    meta["splatUrl"] ??
+    meta["glbBytes"] ??
+    meta["glbUrl"] ??
+    meta["meshAssetId"],
+  );
   const min = readVec3(meta["meshBoundsMin"]);
   const max = readVec3(meta["meshBoundsMax"]);
 
-  if (isGlbScene) {
+  if (isReconstructedScene) {
     if (min && max && (max.x <= min.x || max.y <= min.y || max.z <= min.z)) {
       issues.push({
         code: "degenerate-bounds",
-        message: "Reconstructed GLB bounding box is degenerate",
+        message: "Reconstructed 3D bounding box is degenerate",
       });
     }
     return { valid: issues.length === 0, issues };

@@ -10,37 +10,20 @@ import {
   type Material,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { extractBinaryAndUrl, toArrayBuffer, type BinaryByteInput } from "./binary.js";
 import type { ViewMode } from "./viewer.js";
 
 export const GLB_ORIGINAL_MATERIAL_KEY = "atlasGlbOriginalMaterial" as const;
 
 export interface GlbSource {
-  readonly glbBytes?: Uint8Array | ArrayBuffer | readonly number[] | null;
+  readonly glbBytes?: BinaryByteInput | null;
   readonly glbUrl?: string | null;
 }
 
 export function extractGlbSource(meta: Readonly<Record<string, unknown>>): GlbSource | null {
-  const rawBytes = meta["glbBytes"];
-  const rawUrl = meta["glbUrl"];
-  const glbBytes =
-    rawBytes instanceof Uint8Array || rawBytes instanceof ArrayBuffer || Array.isArray(rawBytes)
-      ? (rawBytes as Uint8Array | ArrayBuffer | readonly number[])
-      : null;
-  const glbUrl = typeof rawUrl === "string" && rawUrl.length > 0 ? rawUrl : null;
-  if (!glbBytes && !glbUrl) return null;
-  return { glbBytes, glbUrl };
-}
-
-function toArrayBuffer(bytes: Uint8Array | ArrayBuffer | readonly number[]): ArrayBuffer {
-  if (bytes instanceof ArrayBuffer) {
-    return bytes;
-  }
-  if (bytes instanceof Uint8Array) {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    return copy.buffer;
-  }
-  return new Uint8Array(bytes).buffer;
+  const extracted = extractBinaryAndUrl(meta, "glbBytes", "glbUrl");
+  if (!extracted) return null;
+  return { glbBytes: extracted.bytes, glbUrl: extracted.url };
 }
 
 function toLoadError(err: unknown): Error {
@@ -53,9 +36,15 @@ function tagGlbMeshes(root: Group): void {
     if (!(obj instanceof Mesh)) return;
     const mesh = obj as Mesh;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const hasVertexColors = mesh.geometry.hasAttribute("color");
     for (const mat of mats) {
-      if (mat.side === FrontSide && mesh.geometry.hasAttribute("color")) {
+      if (mat.side === FrontSide && hasVertexColors) {
         mat.side = DoubleSide;
+      }
+      if (hasVertexColors && mat instanceof MeshStandardMaterial) {
+        mat.metalness = 0.0;
+        mat.roughness = 0.95;
+        mat.needsUpdate = true;
       }
     }
 

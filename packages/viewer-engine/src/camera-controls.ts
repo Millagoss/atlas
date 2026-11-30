@@ -234,15 +234,27 @@ export class CameraControls {
     return active;
   }
 
-  resetForScene(object: Object3D): void {
+  resetForScene(
+    object: Object3D,
+    boundsOverride?: { readonly min: Vec3; readonly max: Vec3 } | null,
+  ): void {
     if (this.disposed) return;
 
     this.interruptTransition();
 
-    const box = new Box3().setFromObject(object);
+    let min: Vec3 | null = boundsOverride?.min ?? null;
+    let max: Vec3 | null = boundsOverride?.max ?? null;
+    if (!min || !max) {
+      const box = new Box3().setFromObject(object);
+      if (!box.isEmpty()) {
+        min = { x: box.min.x, y: box.min.y, z: box.min.z };
+        max = { x: box.max.x, y: box.max.y, z: box.max.z };
+      }
+    }
+
     let framing: FramingParams;
 
-    if (box.isEmpty()) {
+    if (!min || !max) {
       framing = {
         center: { x: 0, y: 0, z: 0 },
         size: { width: 1, height: 1, depth: 0.5 },
@@ -251,16 +263,9 @@ export class CameraControls {
         theta: DEFAULT_FRAMING_THETA,
       };
     } else {
-      const min = box.min;
-      const max = box.max;
       const viewportAspect =
         this.domElement.clientWidth / Math.max(this.domElement.clientHeight, 1);
-      framing = computeFramingParams(
-        { x: min.x, y: min.y, z: min.z },
-        { x: max.x, y: max.y, z: max.z },
-        this.camera.fov,
-        viewportAspect,
-      );
+      framing = computeFramingParams(min, max, this.camera.fov, viewportAspect);
     }
 
     this.lastFraming = framing;
