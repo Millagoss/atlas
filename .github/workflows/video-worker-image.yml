@@ -1,0 +1,34 @@
+name: Atlas video worker image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "codex/akash-video-worker"]
+    paths: ["workers/video-to-glb/**", ".github/workflows/video-worker-image.yml"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, check, and publish worker
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-video-worker:${GITHUB_SHA}"
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --tag "$image" workers/video-to-glb
+          docker run --rm --entrypoint python "$image" -c \
+            'import akash_app, open3d, torch; from vggt.models.vggt import VGGT; assert "sm_70" in torch._C._cuda_getArchFlags().split()'
+          docker run --rm --user 0 --entrypoint /bin/sh \
+            -v "${GITHUB_WORKSPACE}/workers/video-to-glb/test_akash_app.py:/app/test_akash_app.py:ro" \
+            "$image" -c 'python -m pip install --quiet httpx && python -m unittest test_akash_app'
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          printf 'Image `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"

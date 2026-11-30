@@ -38,14 +38,25 @@ export function OriginalImagePanel() {
                 <>
                   <MetadataRow label="Type" value={currentAsset.type} />
                   <MetadataRow label="MIME" value={currentAsset.mimeType} />
-                  <MetadataRow
-                    label="Dimensions"
-                    value={
-                      <>
-                        {currentAsset.dimensions.width}×{currentAsset.dimensions.height}
-                      </>
-                    }
-                  />
+                  {"dimensions" in currentAsset ? (
+                    <MetadataRow
+                      label="Dimensions"
+                      value={
+                        <>
+                          {currentAsset.dimensions.width}×{currentAsset.dimensions.height}
+                        </>
+                      }
+                    />
+                  ) : null}
+                  {currentAsset.type === "video" ? (
+                    <>
+                      <MetadataRow
+                        label="Duration"
+                        value={`${currentAsset.durationSeconds.toFixed(1)}s`}
+                      />
+                      <MetadataRow label="Keyframes" value={String(currentAsset.frameCount)} />
+                    </>
+                  ) : null}
                   <MetadataRow
                     label="Filename"
                     value={displayValue(currentAsset.metadata["filename"])}

@@ -3,6 +3,7 @@ import { useSandbox } from "../../stores/sandbox";
 import { DevToolbar } from "./DevToolbar";
 import { LogsPanel } from "./LogsPanel";
 import { ImageUploader } from "./ImageUploader";
+import { VideoUploader } from "./VideoUploader";
 import { OriginalImagePanel } from "./OriginalImagePanel";
 import { RegistryPanel } from "./RegistryPanel";
 import { PipelineStatusPanel } from "./PipelineStatusPanel";
@@ -40,6 +41,7 @@ export function SandboxLayout() {
               Open Studio
             </Link>
             <ImageUploader />
+            <VideoUploader />
             <DevToolbar />
           </div>
         </div>
