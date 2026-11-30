@@ -15,6 +15,8 @@ import type {
   Dimensions,
   DimensionedAssetInitOptions,
   ImageAsset,
+  MeshAsset,
+  MeshAssetInitOptions,
   ProcessedImageAsset,
   SceneAnalysisAsset,
   SceneAnalysisAssetInitOptions,
@@ -27,6 +29,8 @@ import type {
   SpatialScene,
   SpatialSceneInitOptions,
   SpatialSceneNode,
+  VideoAsset,
+  VideoAssetInitOptions,
 } from "./types.js";
 
 /** Timestamp helper kept central so tests can override behavior predictably. */
@@ -164,6 +168,40 @@ export function createProcessedImageAsset(
     ...base,
     type: "processed-image",
     dimensions: options.dimensions,
+  });
+}
+
+/**
+ * Create an immutable {@link VideoAsset}.
+ */
+export function createVideoAsset(options: VideoAssetInitOptions): VideoAsset {
+  const base = buildBaseFields(options);
+  return freezeAsset<VideoAsset>({
+    ...base,
+    type: "video",
+    dimensions: options.dimensions,
+    durationSeconds: options.durationSeconds,
+    frameCount: options.frameCount,
+  });
+}
+
+/**
+ * Create an immutable {@link MeshAsset} for a reconstructed 3D mesh (e.g. `.glb`).
+ */
+export function createMeshAsset(options: MeshAssetInitOptions): MeshAsset {
+  const base = buildBaseFields({
+    ...options,
+    mimeType: options.mimeType || "model/gltf-binary",
+  });
+  return freezeAsset<MeshAsset>({
+    ...base,
+    type: "mesh",
+    format: options.format ?? "glb",
+    sourceAssetId: options.sourceAssetId,
+    model: options.model,
+    vertexCount: options.vertexCount,
+    triangleCount: options.triangleCount,
+    processingTime: options.processingTime,
   });
 }
 

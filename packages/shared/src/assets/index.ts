@@ -8,6 +8,7 @@ export type {
   Dimensions,
   ImageAsset,
   ProcessedImageAsset,
+  VideoAsset,
   DepthAsset,
   SemanticAsset,
   SemanticMask,
@@ -20,6 +21,8 @@ export type {
   SceneObjectCategory,
   SceneObject,
   SceneObjectCollectionAsset,
+  MeshFormat,
+  MeshAsset,
   SpatialScene,
   SpatialSceneNode,
   SpatialSceneNodeKind,
@@ -27,6 +30,8 @@ export type {
   AnyAsset,
   AssetInitOptions,
   DimensionedAssetInitOptions,
+  VideoAssetInitOptions,
+  MeshAssetInitOptions,
   SemanticAssetInitOptions,
   SceneAnalysisAssetInitOptions,
   SceneObjectCollectionAssetInitOptions,
@@ -35,10 +40,12 @@ export type {
 export {
   createImageAsset,
   createProcessedImageAsset,
+  createVideoAsset,
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
   createSceneObjectCollectionAsset,
+  createMeshAsset,
   createSpatialScene,
 } from "./factories.js";
 

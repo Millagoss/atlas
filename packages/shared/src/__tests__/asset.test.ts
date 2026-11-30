@@ -2,10 +2,12 @@ import { describe, it, expect } from "vitest";
 import {
   createImageAsset,
   createProcessedImageAsset,
+  createVideoAsset,
   createDepthAsset,
   createSemanticAsset,
   createSceneAnalysisAsset,
   createSceneObjectCollectionAsset,
+  createMeshAsset,
   createSpatialScene,
   validateAsset,
   serializeAsset,
@@ -633,7 +635,7 @@ describe("Asset System", () => {
     it("rejects an unknown asset type", () => {
       const result = validateAsset({
         id: FIXED_ID,
-        type: "mesh",
+        type: "unknown-kind",
         createdAt: FIXED_TIMESTAMP,
         mimeType: PNG,
         metadata: {},
@@ -979,6 +981,7 @@ describe("Asset System", () => {
         "vegetation",
         "water",
         "infrastructure",
+        "furniture",
         "sky",
         "unknown",
       ];
@@ -1232,6 +1235,32 @@ describe("Asset System", () => {
         expect(Object.isFrozen(restored.objects[0]?.centroid)).toBe(true);
         expect(Object.isFrozen(restored.objects[0]?.depth)).toBe(true);
         expect(Object.isFrozen(restored.objects[0]?.regionIds)).toBe(true);
+      }
+    });
+
+    it("creates and validates VideoAsset and MeshAsset cleanly", () => {
+      const video = createVideoAsset({
+        mimeType: "video/mp4",
+        dimensions: DIMENSIONS,
+        durationSeconds: 15.5,
+        frameCount: 16,
+      });
+      expect(validateAsset(video).ok).toBe(true);
+      expect(Object.isFrozen(video)).toBe(true);
+
+      const mesh = createMeshAsset({
+        mimeType: "model/gltf-binary",
+        sourceAssetId: video.id,
+        model: "vggt-1b-tsdf",
+        vertexCount: 4000,
+        triangleCount: 7200,
+        processingTime: 1850,
+      });
+      const validated = validateAsset(mesh);
+      expect(validated.ok).toBe(true);
+      if (validated.ok && validated.data.type === "mesh") {
+        expect(validated.data.format).toBe("glb");
+        expect(validated.data.triangleCount).toBe(7200);
       }
     });
   });

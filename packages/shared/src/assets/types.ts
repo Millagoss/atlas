@@ -18,10 +18,12 @@
 export type AssetType =
   | "image"
   | "processed-image"
+  | "video"
   | "depth"
   | "semantic"
   | "scene-analysis"
   | "scene-objects"
+  | "mesh"
   | "spatial-scene";
 
 /**
@@ -80,6 +82,21 @@ export interface ProcessedImageAsset extends Asset {
   readonly type: "processed-image";
   /** Pixel dimensions of the processed image. */
   readonly dimensions: Dimensions;
+}
+
+/**
+ * Raw video input for multi-view 3D reconstruction (e.g. a room walkthrough).
+ * Keyframe data URLs or blob references are carried in `metadata` so the core
+ * data contract remains decoding- and transport-agnostic.
+ */
+export interface VideoAsset extends Asset {
+  readonly type: "video";
+  /** Pixel dimensions of the source video frames. */
+  readonly dimensions: Dimensions;
+  /** Video duration in seconds. */
+  readonly durationSeconds: number;
+  /** Number of sampled keyframes extracted for reconstruction. */
+  readonly frameCount: number;
 }
 
 /**
@@ -233,7 +250,14 @@ export interface SceneAnalysisAsset extends Asset {
 
 /** Stable model-independent Atlas category for logical scene objects. */
 export type SceneObjectCategory =
-  "structure" | "terrain" | "vegetation" | "water" | "infrastructure" | "sky" | "unknown";
+  | "structure"
+  | "terrain"
+  | "vegetation"
+  | "water"
+  | "infrastructure"
+  | "furniture"
+  | "sky"
+  | "unknown";
 
 /**
  * Product-facing logical entity referencing one or more analyzed regions.
@@ -320,6 +344,30 @@ export interface SpatialSceneNode {
   readonly regionIds?: readonly string[];
 }
 
+/** Supported reconstructed 3D mesh container formats. */
+export type MeshFormat = "glb";
+
+/**
+ * Reconstructed 3D mesh asset (typically a binary `.glb` produced by a
+ * multi-view video-to-3D worker). Binary bytes or a browser object URL are
+ * carried in `metadata`.
+ */
+export interface MeshAsset extends Asset {
+  readonly type: "mesh";
+  /** Container format of the reconstructed mesh. */
+  readonly format: MeshFormat;
+  /** Id of the source video or image asset used to reconstruct this mesh. */
+  readonly sourceAssetId: string;
+  /** Model / provider identifier that produced the mesh (e.g. `"vggt-1b-tsdf"`). */
+  readonly model: string;
+  /** Vertex count of the reconstructed mesh (0 if unknown). */
+  readonly vertexCount: number;
+  /** Triangle count of the reconstructed mesh (0 if unknown). */
+  readonly triangleCount: number;
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
 /**
  * The canonical scene representation consumed by the viewer. Produced by a
  * scene builder from an {@link ImageAsset} and a {@link DepthAsset} (whether
@@ -345,10 +393,12 @@ export interface SpatialScene extends Asset {
 export type AnyAsset =
   | ImageAsset
   | ProcessedImageAsset
+  | VideoAsset
   | DepthAsset
   | SemanticAsset
   | SceneAnalysisAsset
   | SceneObjectCollectionAsset
+  | MeshAsset
   | SpatialScene;
 
 /**
@@ -419,6 +469,30 @@ export interface SceneObjectCollectionAssetInitOptions extends Omit<
   readonly sourceAnalysisId: string;
   /** Assembled scene objects. */
   readonly objects: readonly SceneObject[];
+  /** Wall-clock processing time in milliseconds. */
+  readonly processingTime: number;
+}
+
+/** Input options for {@link VideoAsset}. */
+export interface VideoAssetInitOptions extends DimensionedAssetInitOptions {
+  /** Video duration in seconds. */
+  readonly durationSeconds: number;
+  /** Number of sampled keyframes extracted for reconstruction. */
+  readonly frameCount: number;
+}
+
+/** Input options for {@link MeshAsset}. */
+export interface MeshAssetInitOptions extends AssetInitOptions {
+  /** Container format of the reconstructed mesh (defaults to `"glb"`). */
+  readonly format?: MeshFormat;
+  /** Id of the source video or image asset. */
+  readonly sourceAssetId: string;
+  /** Model / provider identifier that produced the mesh. */
+  readonly model: string;
+  /** Vertex count of the reconstructed mesh. */
+  readonly vertexCount: number;
+  /** Triangle count of the reconstructed mesh. */
+  readonly triangleCount: number;
   /** Wall-clock processing time in milliseconds. */
   readonly processingTime: number;
 }
