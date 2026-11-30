@@ -9,8 +9,10 @@ export default defineConfig(({ mode }) => {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const workerEnvNames = [
     "ATLAS_AKASH_WORKER_URL",
+    "ATLAS_AKASH_SPLAT_WORKER_URL",
     "ATLAS_AKASH_WORKER_TOKEN",
     "ATLAS_MODAL_WORKER_URL",
+    "ATLAS_MODAL_SPLAT_WORKER_URL",
     "ATLAS_WORKER_TOKEN",
   ] as const;
   const env = loadEnv(mode, root, [...workerEnvNames]);

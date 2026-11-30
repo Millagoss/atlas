@@ -12,7 +12,10 @@ export interface ExtractedVideoMeta {
 }
 
 export interface VideoMetadataExtractor {
-  extract(file: File): Promise<AtlasResult<ExtractedVideoMeta>>;
+  extract(
+    file: File,
+    overrides?: BrowserVideoExtractorOptions,
+  ): Promise<AtlasResult<ExtractedVideoMeta>>;
 }
 
 export interface BrowserVideoExtractorOptions {
@@ -119,12 +122,18 @@ function seekVideoFrame(video: HTMLVideoElement, timeSeconds: number): Promise<v
 export function createBrowserVideoExtractor(
   options: BrowserVideoExtractorOptions = {},
 ): VideoMetadataExtractor {
-  const maxFrames = options.maxFrames ?? DEFAULT_VIDEO_KEYFRAMES;
-  const maxDimension = options.maxDimension ?? DEFAULT_VIDEO_FRAME_MAX_DIM;
-  const jpegQuality = options.jpegQuality ?? 0.85;
+  const defaultMaxFrames = options.maxFrames ?? DEFAULT_VIDEO_KEYFRAMES;
+  const defaultMaxDimension = options.maxDimension ?? DEFAULT_VIDEO_FRAME_MAX_DIM;
+  const defaultJpegQuality = options.jpegQuality ?? 0.85;
 
   return {
-    async extract(file: File): Promise<AtlasResult<ExtractedVideoMeta>> {
+    async extract(
+      file: File,
+      overrides?: BrowserVideoExtractorOptions,
+    ): Promise<AtlasResult<ExtractedVideoMeta>> {
+      const maxFrames = overrides?.maxFrames ?? defaultMaxFrames;
+      const maxDimension = overrides?.maxDimension ?? defaultMaxDimension;
+      const jpegQuality = overrides?.jpegQuality ?? defaultJpegQuality;
       const objectUrl = URL.createObjectURL(file);
       const video = document.createElement("video");
       video.muted = true;

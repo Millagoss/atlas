@@ -36,6 +36,12 @@ export const DEFAULT_VIDEO_KEYFRAMES = 16;
 /** Longest frame edge (px) sampled in the browser to match VGGT-1B input scale. */
 export const DEFAULT_VIDEO_FRAME_MAX_DIM = 518;
 
+/** Keyframes sampled for VGGT + 3D Gaussian Splatting optimization. */
+export const DEFAULT_SPLAT_VIDEO_KEYFRAMES = 28;
+
+/** Longest frame edge (px) sampled for crisp 3D Gaussian Splatting supervision. */
+export const DEFAULT_SPLAT_VIDEO_FRAME_MAX_DIM = 720;
+
 /** Key under which the ingested {@link VideoAsset} is stored in the pipeline context. */
 export const VIDEO_ASSET_CONTEXT_KEY = "videoAsset";
 
