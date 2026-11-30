@@ -1262,6 +1262,25 @@ describe("Asset System", () => {
         expect(validated.data.format).toBe("glb");
         expect(validated.data.triangleCount).toBe(7200);
       }
+
+      const splatMesh = createMeshAsset({
+        mimeType: "application/octet-stream",
+        format: "splat",
+        sourceAssetId: video.id,
+        model: "vggt-1b-gsplat",
+        vertexCount: 48_000,
+        triangleCount: 0,
+        processingTime: 2400,
+      });
+      const validatedSplat = validateAsset(splatMesh);
+      expect(validatedSplat.ok).toBe(true);
+      if (validatedSplat.ok && validatedSplat.data.type === "mesh") {
+        expect(validatedSplat.data.format).toBe("splat");
+        expect(validatedSplat.data.vertexCount).toBe(48_000);
+      }
+
+      const invalidMesh = validateAsset({ ...splatMesh, format: "obj" });
+      expect(invalidMesh.ok).toBe(false);
     });
   });
 });

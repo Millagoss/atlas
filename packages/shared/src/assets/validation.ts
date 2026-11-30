@@ -499,8 +499,8 @@ function validateVideo(asset: RecordLike): string | null {
 function validateMesh(asset: RecordLike): string | null {
   const baseError = validateBase(asset);
   if (baseError !== null) return baseError;
-  if (asset["format"] !== "glb") {
-    return 'asset.format must be "glb"';
+  if (asset["format"] !== "glb" && asset["format"] !== "splat") {
+    return 'asset.format must be "glb" or "splat"';
   }
   for (const key of ["sourceAssetId", "model"] as const) {
     const val = asset[key];

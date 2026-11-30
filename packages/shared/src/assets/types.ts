@@ -344,25 +344,25 @@ export interface SpatialSceneNode {
   readonly regionIds?: readonly string[];
 }
 
-/** Supported reconstructed 3D mesh container formats. */
-export type MeshFormat = "glb";
+/** Supported reconstructed 3D scene container formats. */
+export type MeshFormat = "glb" | "splat";
 
 /**
- * Reconstructed 3D mesh asset (typically a binary `.glb` produced by a
- * multi-view video-to-3D worker). Binary bytes or a browser object URL are
- * carried in `metadata`.
+ * Reconstructed 3D asset (typically a binary `.glb` mesh or `.splat` 3D
+ * Gaussian Splat produced by a multi-view video-to-3D worker). Binary bytes or
+ * a browser object URL are carried in `metadata`.
  */
 export interface MeshAsset extends Asset {
   readonly type: "mesh";
-  /** Container format of the reconstructed mesh. */
+  /** Container format of the reconstructed 3D asset. */
   readonly format: MeshFormat;
-  /** Id of the source video or image asset used to reconstruct this mesh. */
+  /** Id of the source video or image asset used to reconstruct this asset. */
   readonly sourceAssetId: string;
-  /** Model / provider identifier that produced the mesh (e.g. `"vggt-1b-tsdf"`). */
+  /** Model / provider identifier that produced the asset (e.g. `"vggt-1b-tsdf"` or `"vggt-gsplat-3dgs"`). */
   readonly model: string;
-  /** Vertex count of the reconstructed mesh (0 if unknown). */
+  /** Vertex count (for `"glb"`) or splat count (for `"splat"`), or 0 if unknown. */
   readonly vertexCount: number;
-  /** Triangle count of the reconstructed mesh (0 if unknown). */
+  /** Triangle count of the reconstructed mesh (0 for `"splat"` or if unknown). */
   readonly triangleCount: number;
   /** Wall-clock processing time in milliseconds. */
   readonly processingTime: number;
@@ -483,15 +483,15 @@ export interface VideoAssetInitOptions extends DimensionedAssetInitOptions {
 
 /** Input options for {@link MeshAsset}. */
 export interface MeshAssetInitOptions extends AssetInitOptions {
-  /** Container format of the reconstructed mesh (defaults to `"glb"`). */
+  /** Container format of the reconstructed asset (defaults to `"glb"`). */
   readonly format?: MeshFormat;
   /** Id of the source video or image asset. */
   readonly sourceAssetId: string;
-  /** Model / provider identifier that produced the mesh. */
+  /** Model / provider identifier that produced the asset. */
   readonly model: string;
-  /** Vertex count of the reconstructed mesh. */
+  /** Vertex count (`"glb"`) or splat count (`"splat"`). */
   readonly vertexCount: number;
-  /** Triangle count of the reconstructed mesh. */
+  /** Triangle count (`0` for `"splat"`). */
   readonly triangleCount: number;
   /** Wall-clock processing time in milliseconds. */
   readonly processingTime: number;

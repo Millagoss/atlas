@@ -1,6 +1,6 @@
-// @atlas/ai-engine/reconstruction — Multi-view video-to-GLB 3D reconstruction abstraction.
+// @atlas/ai-engine/reconstruction — Multi-view video-to-3D reconstruction abstraction.
 
-import type { MeshAsset, VideoAsset } from "@atlas/shared";
+import type { MeshAsset, MeshFormat, VideoAsset } from "@atlas/shared";
 import { createMeshAsset } from "@atlas/shared";
 
 /** A single RGB keyframe sampled from a video for multi-view reconstruction. */
@@ -15,11 +15,12 @@ export interface ReconstructionFrameInput {
 export interface ReconstructionRequest {
   readonly video: VideoAsset;
   readonly frames: readonly ReconstructionFrameInput[];
+  readonly format?: MeshFormat;
 }
 
 /**
- * Strategy that reconstructs a 3D {@link MeshAsset} (`.glb`) from a
- * {@link VideoAsset} and its sampled keyframes.
+ * Strategy that reconstructs a 3D {@link MeshAsset} (`.glb` or `.splat`) from
+ * a {@link VideoAsset} and its sampled keyframes.
  */
 export interface ReconstructionProvider {
   readonly name: string;
@@ -27,7 +28,9 @@ export interface ReconstructionProvider {
 }
 
 export interface RemoteReconstructionResult {
-  readonly glbBytes: Uint8Array;
+  readonly format?: MeshFormat;
+  readonly glbBytes?: Uint8Array;
+  readonly splatBytes?: Uint8Array;
   readonly model: string;
   readonly vertexCount: number;
   readonly triangleCount: number;
@@ -278,6 +281,120 @@ export function buildSampleRoomGlb(boxes: readonly BoxSpec[] = ROOM_PREVIEW_BOXE
   return { bytes: out, vertexCount, triangleCount };
 }
 
+const SPLAT_ROW_BYTES = 32;
+
+/**
+ * Build a valid, self-contained 32-byte-per-splat `.splat` binary room scene in
+ * pure TypeScript so local/mock testing exercises real Gaussian Splat rendering.
+ */
+export function buildSampleRoomSplat(
+  boxes: readonly BoxSpec[] = ROOM_PREVIEW_BOXES,
+  samplesPerMeter = 8,
+): {
+  readonly bytes: Uint8Array;
+  readonly splatCount: number;
+} {
+  const splats: {
+    x: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    r: number;
+    g: number;
+    b: number;
+  }[] = [];
+
+  for (const box of boxes) {
+    const shade = 0.88;
+    for (const face of BOX_FACES) {
+      const c0 = face.corners[0];
+      const c1 = face.corners[1];
+      const c3 = face.corners[3];
+      const ux = (c1[0] - c0[0]) * box.size[0];
+      const uy = (c1[1] - c0[1]) * box.size[1];
+      const uz = (c1[2] - c0[2]) * box.size[2];
+      const vx = (c3[0] - c0[0]) * box.size[0];
+      const vy = (c3[1] - c0[1]) * box.size[1];
+      const vz = (c3[2] - c0[2]) * box.size[2];
+
+      const uLen = Math.hypot(ux, uy, uz);
+      const vLen = Math.hypot(vx, vy, vz);
+      const nU = Math.max(2, Math.min(20, Math.round(uLen * samplesPerMeter)));
+      const nV = Math.max(2, Math.min(20, Math.round(vLen * samplesPerMeter)));
+
+      const stepU = (uLen / nU) * 0.72;
+      const stepV = (vLen / nV) * 0.72;
+      const nx = Math.abs(face.normal[0]);
+      const ny = Math.abs(face.normal[1]);
+      const nz = Math.abs(face.normal[2]);
+
+      const sx =
+        nx > 0.5
+          ? 0.014
+          : Math.max(0.02, Math.abs(ux / uLen) * stepU + Math.abs(vx / vLen) * stepV);
+      const sy =
+        ny > 0.5
+          ? 0.014
+          : Math.max(0.02, Math.abs(uy / uLen) * stepU + Math.abs(vy / vLen) * stepV);
+      const sz =
+        nz > 0.5
+          ? 0.014
+          : Math.max(0.02, Math.abs(uz / uLen) * stepU + Math.abs(vz / vLen) * stepV);
+      const faceShade = ny > 0.5 ? 1 : nz > 0.5 ? shade : shade * 0.94;
+
+      const r = Math.max(0, Math.min(255, Math.round(box.color[0] * faceShade * 255)));
+      const g = Math.max(0, Math.min(255, Math.round(box.color[1] * faceShade * 255)));
+      const b = Math.max(0, Math.min(255, Math.round(box.color[2] * faceShade * 255)));
+
+      const baseX = box.center[0] + c0[0] * box.size[0];
+      const baseY = box.center[1] + c0[1] * box.size[1];
+      const baseZ = box.center[2] + c0[2] * box.size[2];
+
+      for (let iu = 0; iu < nU; iu++) {
+        const su = (iu + 0.5) / nU;
+        for (let iv = 0; iv < nV; iv++) {
+          const sv = (iv + 0.5) / nV;
+          splats.push({
+            x: baseX + su * ux + sv * vx,
+            y: baseY + su * uy + sv * vy,
+            z: baseZ + su * uz + sv * vz,
+            sx,
+            sy,
+            sz,
+            r,
+            g,
+            b,
+          });
+        }
+      }
+    }
+  }
+
+  const out = new Uint8Array(splats.length * SPLAT_ROW_BYTES);
+  const view = new DataView(out.buffer);
+  for (const [i, s] of splats.entries()) {
+    const offset = i * SPLAT_ROW_BYTES;
+    view.setFloat32(offset, s.x, true);
+    view.setFloat32(offset + 4, s.y, true);
+    view.setFloat32(offset + 8, s.z, true);
+    view.setFloat32(offset + 12, s.sx, true);
+    view.setFloat32(offset + 16, s.sy, true);
+    view.setFloat32(offset + 20, s.sz, true);
+    out[offset + 24] = s.r;
+    out[offset + 25] = s.g;
+    out[offset + 26] = s.b;
+    out[offset + 27] = 255;
+    out[offset + 28] = 255;
+    out[offset + 29] = 128;
+    out[offset + 30] = 128;
+    out[offset + 31] = 128;
+  }
+
+  return { bytes: out, splatCount: splats.length };
+}
+
 /**
  * Deterministic mock reconstruction provider.
  * Produces a valid `.glb` 3D room mesh locally with zero GPU or network usage.
@@ -311,8 +428,41 @@ export class MockRoomGlbProvider implements ReconstructionProvider {
 }
 
 /**
- * Remote reconstruction provider delegating multi-view `.glb` reconstruction
- * to a serverless GPU worker (e.g. Modal VGGT-1B) via an injected transport.
+ * Deterministic mock Gaussian Splat reconstruction provider.
+ * Produces a valid `.splat` 3D room scene locally with zero GPU or network usage.
+ */
+export class MockRoomSplatProvider implements ReconstructionProvider {
+  readonly name = "mock-room-splat";
+
+  reconstruct(request: ReconstructionRequest): Promise<MeshAsset> {
+    const start = Date.now();
+    const { bytes, splatCount } = buildSampleRoomSplat();
+
+    return Promise.resolve(
+      createMeshAsset({
+        mimeType: "application/octet-stream",
+        format: "splat",
+        sourceAssetId: request.video.id,
+        model: this.name,
+        vertexCount: splatCount,
+        triangleCount: 0,
+        processingTime: Math.max(1, Date.now() - start),
+        metadata: {
+          provider: this.name,
+          frameCount: request.frames.length,
+          splatBytes: bytes,
+          splatCount,
+          byteLength: bytes.byteLength,
+          deterministic: true,
+        },
+      }),
+    );
+  }
+}
+
+/**
+ * Remote reconstruction provider delegating multi-view `.glb` or `.splat`
+ * reconstruction to a serverless GPU worker via an injected transport.
  */
 export class RemoteGlbReconstructionProvider implements ReconstructionProvider {
   readonly name: string;
@@ -329,20 +479,27 @@ export class RemoteGlbReconstructionProvider implements ReconstructionProvider {
     }
 
     const result = await this.transport(request);
+    const format: MeshFormat = result.format ?? (result.splatBytes ? "splat" : "glb");
+    const artifactBytes = format === "splat" ? result.splatBytes : result.glbBytes;
+    if (!artifactBytes || artifactBytes.byteLength === 0) {
+      throw new Error(`Remote reconstruction returned empty ${format.toUpperCase()} bytes.`);
+    }
 
     return createMeshAsset({
-      mimeType: "model/gltf-binary",
-      format: "glb",
+      mimeType: format === "splat" ? "application/octet-stream" : "model/gltf-binary",
+      format,
       sourceAssetId: request.video.id,
       model: result.model,
       vertexCount: result.vertexCount,
-      triangleCount: result.triangleCount,
+      triangleCount: format === "splat" ? 0 : result.triangleCount,
       processingTime: result.processingTimeMs,
       metadata: {
         provider: this.name,
         frameCount: request.frames.length,
-        glbBytes: result.glbBytes,
-        byteLength: result.glbBytes.byteLength,
+        byteLength: artifactBytes.byteLength,
+        ...(format === "splat"
+          ? { splatBytes: artifactBytes, splatCount: result.vertexCount }
+          : { glbBytes: artifactBytes }),
       },
     });
   }
@@ -350,6 +507,10 @@ export class RemoteGlbReconstructionProvider implements ReconstructionProvider {
 
 export function createMockReconstructionProvider(): ReconstructionProvider {
   return new MockRoomGlbProvider();
+}
+
+export function createMockSplatReconstructionProvider(): ReconstructionProvider {
+  return new MockRoomSplatProvider();
 }
 
 export function createRemoteReconstructionProvider(

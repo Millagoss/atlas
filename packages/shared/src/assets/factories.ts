@@ -186,17 +186,19 @@ export function createVideoAsset(options: VideoAssetInitOptions): VideoAsset {
 }
 
 /**
- * Create an immutable {@link MeshAsset} for a reconstructed 3D mesh (e.g. `.glb`).
+ * Create an immutable {@link MeshAsset} for a reconstructed 3D asset (e.g. `.glb` or `.splat`).
  */
 export function createMeshAsset(options: MeshAssetInitOptions): MeshAsset {
+  const format = options.format ?? "glb";
   const base = buildBaseFields({
     ...options,
-    mimeType: options.mimeType || "model/gltf-binary",
+    mimeType:
+      options.mimeType || (format === "splat" ? "application/octet-stream" : "model/gltf-binary"),
   });
   return freezeAsset<MeshAsset>({
     ...base,
     type: "mesh",
-    format: options.format ?? "glb",
+    format,
     sourceAssetId: options.sourceAssetId,
     model: options.model,
     vertexCount: options.vertexCount,
