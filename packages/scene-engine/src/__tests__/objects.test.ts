@@ -79,10 +79,18 @@ describe("categorizeSemanticLabel", () => {
       house: "structure",
       garage: "structure",
       roof: "structure",
+      ceiling: "structure",
       wall: "structure",
+      floor: "structure",
       window: "structure",
       door: "structure",
       fence: "structure",
+      // furniture
+      furniture: "furniture",
+      sofa: "furniture",
+      chair: "furniture",
+      table: "furniture",
+      bed: "furniture",
       // terrain
       ground: "terrain",
       grass: "terrain",

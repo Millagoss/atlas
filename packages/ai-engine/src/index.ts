@@ -51,3 +51,19 @@ export {
   mapAde20kToAtlasClassIndex,
 } from "./segformer/constants.js";
 export type { SegmentationModelConfig } from "./segformer/session.js";
+
+export type {
+  ReconstructionFrameInput,
+  ReconstructionRequest,
+  ReconstructionProvider,
+  RemoteReconstructionResult,
+  RemoteReconstructionTransport,
+  RemoteGlbReconstructionOptions,
+} from "./reconstruction.js";
+export {
+  buildSampleRoomGlb,
+  MockRoomGlbProvider,
+  RemoteGlbReconstructionProvider,
+  createMockReconstructionProvider,
+  createRemoteReconstructionProvider,
+} from "./reconstruction.js";
