@@ -21,6 +21,8 @@ export type {
 export { exportSceneGroupToGLB } from "./export.js";
 export { extractGlbSource, loadGlbModel, resolveGlbViewModeMaterial } from "./glb.js";
 export type { GlbSource } from "./glb.js";
+export { extractSplatSource, loadSplatModel } from "./splat.js";
+export type { SplatSource, SplatBounds, SplatViewerHandle } from "./splat.js";
 export {
   DEFAULT_LIGHTING_CONFIG,
   configureRenderer,

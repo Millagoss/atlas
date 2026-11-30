@@ -59,6 +59,8 @@ describe("GLB loader and orientation helpers", () => {
     const loaded = await loadGlbModel({ glbBytes: new Uint8Array([0x67, 0x6c, 0x54, 0x46]) });
     expect(loaded).toBe(group);
     expect(material.side).toBe(DoubleSide);
+    expect(material.metalness).toBe(0);
+    expect(material.roughness).toBe(0.95);
     expect(mesh.userData[GLB_ORIGINAL_MATERIAL_KEY]).toBe(material);
 
     expect(resolveGlbViewModeMaterial(material, "textured")).toBe(material);

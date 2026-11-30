@@ -1,13 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { MeshFormat } from "@atlas/shared";
 
 export interface ReconstructWorkerInput {
   readonly frames: readonly string[];
+  readonly format?: MeshFormat;
   readonly maxFrames?: number;
   readonly confPercentile?: number;
+  readonly numSteps?: number;
 }
 
 export interface ReconstructWorkerOutput {
+  readonly format: MeshFormat;
   readonly glbBase64: string;
+  readonly splatBase64: string;
   readonly model: string;
   readonly vertexCount: number;
   readonly triangleCount: number;
@@ -17,8 +22,9 @@ export interface ReconstructWorkerOutput {
 export type RemoteWorkerProvider = "akash" | "modal";
 
 const WORKER_TIMEOUT_MS = 300_000;
+const SPLAT_TIMEOUT_MS = 600_000;
 
-function getWorkerConfig() {
+function getGlbWorkerConfig() {
   const akashUrl = process.env["ATLAS_AKASH_WORKER_URL"]?.trim();
   const akashToken = process.env["ATLAS_AKASH_WORKER_TOKEN"]?.trim();
   if (akashUrl && akashToken) {
@@ -30,6 +36,17 @@ function getWorkerConfig() {
     return { provider: "modal" as const, url: modalUrl, token: modalToken };
   }
   return null;
+}
+
+function getSplatWorkerConfig() {
+  const akashUrl = process.env["ATLAS_AKASH_SPLAT_WORKER_URL"]?.trim();
+  const akashToken = process.env["ATLAS_AKASH_WORKER_TOKEN"]?.trim();
+  if (akashUrl && akashToken) {
+    return { provider: "akash" as const, url: akashUrl, token: akashToken };
+  }
+  const splatUrl = process.env["ATLAS_MODAL_SPLAT_WORKER_URL"]?.trim();
+  const token = process.env["ATLAS_WORKER_TOKEN"]?.trim();
+  return splatUrl && token ? { provider: "modal" as const, url: splatUrl, token } : null;
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -58,21 +75,28 @@ function parseHeaderInt(headers: Headers, name: string, fallback = 0): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-/** Report the provider configured on the server without returning credentials. */
+/** Report the providers configured on the server without returning credentials. */
 export const getWorkerStatus = createServerFn({ method: "GET" }).handler(() => ({
-  provider: getWorkerConfig()?.provider ?? null,
+  provider: getGlbWorkerConfig()?.provider ?? null,
+  glbProvider: getGlbWorkerConfig()?.provider ?? null,
+  splatProvider: getSplatWorkerConfig()?.provider ?? null,
 }));
 
 /**
  * Forward sampled video keyframes from the web app server to the deployed
- * VGGT-1B + Open3D TSDF worker and return the reconstructed `.glb`.
+ * VGGT-1B (`.glb`) or VGGT-1B + gsplat (`.splat`) worker and return encoded bytes.
  */
 export const reconstructVideoRemotely = createServerFn({ method: "POST" })
   .validator((input: ReconstructWorkerInput) => input)
   .handler(async ({ data }): Promise<ReconstructWorkerOutput> => {
-    const config = getWorkerConfig();
+    const format: MeshFormat = data.format ?? "glb";
+    const config = format === "splat" ? getSplatWorkerConfig() : getGlbWorkerConfig();
     if (!config) {
-      throw new Error("Configure the GPU worker URL and token to enable remote reconstruction.");
+      throw new Error(
+        format === "splat"
+          ? "Configure the 3DGS worker URL and token in .env.local to enable remote splat reconstruction."
+          : "Configure the GPU worker URL and token to enable remote GLB reconstruction.",
+      );
     }
 
     if (
@@ -85,11 +109,12 @@ export const reconstructVideoRemotely = createServerFn({ method: "POST" })
     }
 
     const workerUrl = new URL(config.url);
-    if (config.provider === "akash" && workerUrl.protocol !== "https:") {
-      throw new Error("The Akash GPU worker URL must use HTTPS.");
+    if (workerUrl.protocol !== "https:") {
+      throw new Error("The remote GPU worker URL must use HTTPS.");
     }
+
     const started = Date.now();
-    const signal = AbortSignal.timeout(WORKER_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(format === "splat" ? SPLAT_TIMEOUT_MS : WORKER_TIMEOUT_MS);
     const headers = { Authorization: `Bearer ${config.token}` };
     let response = await fetch(workerUrl, {
       method: "POST",
@@ -99,11 +124,19 @@ export const reconstructVideoRemotely = createServerFn({ method: "POST" })
         "Content-Type": "application/json",
         ...headers,
       },
-      body: JSON.stringify({
-        frames: data.frames,
-        maxFrames: data.maxFrames ?? 24,
-        confPercentile: data.confPercentile ?? 25,
-      }),
+      body: JSON.stringify(
+        format === "splat"
+          ? {
+              frames: data.frames,
+              numSteps: data.numSteps ?? 1200,
+              confPercentile: data.confPercentile ?? 20,
+            }
+          : {
+              frames: data.frames,
+              maxFrames: data.maxFrames ?? 24,
+              confPercentile: data.confPercentile ?? 8,
+            },
+      ),
     });
 
     if (config.provider === "akash" && response.status === 202) {
@@ -132,15 +165,45 @@ export const reconstructVideoRemotely = createServerFn({ method: "POST" })
         `GPU worker returned ${String(response.status)}${errBody ? `: ${errBody.slice(0, 200)}` : ""}`,
       );
     }
-    if (response.headers.get("Content-Type")?.split(";")[0] !== "model/gltf-binary") {
+
+    const contentType = response.headers.get("Content-Type")?.split(";")[0]?.trim();
+    if (format === "splat") {
+      if (contentType !== "application/octet-stream") {
+        throw new Error("The 3DGS worker did not return binary splat data.");
+      }
+      const splatBytes = new Uint8Array(await response.arrayBuffer());
+      if (splatBytes.byteLength === 0 || splatBytes.byteLength % 32 !== 0) {
+        throw new Error("The 3DGS worker returned malformed .splat binary data.");
+      }
+      const splatCount = splatBytes.byteLength / 32;
+      if (parseHeaderInt(response.headers, "X-Atlas-Splat-Count", splatCount) !== splatCount) {
+        throw new Error("The 3DGS worker returned an incorrect splat count.");
+      }
+      return {
+        format: "splat",
+        glbBase64: "",
+        splatBase64: uint8ArrayToBase64(splatBytes),
+        model: response.headers.get("X-Atlas-Model") ?? "vggt-1b-gsplat",
+        vertexCount: splatCount,
+        triangleCount: 0,
+        processingTimeMs: parseHeaderInt(
+          response.headers,
+          "X-Atlas-Processing-Ms",
+          Date.now() - started,
+        ),
+      };
+    }
+
+    if (contentType !== "model/gltf-binary") {
       throw new Error("The GPU worker did not return a GLB mesh.");
     }
 
-    const buffer = await response.arrayBuffer();
-    const glbBytes = new Uint8Array(buffer);
+    const glbBytes = new Uint8Array(await response.arrayBuffer());
 
     return {
+      format: "glb",
       glbBase64: uint8ArrayToBase64(glbBytes),
+      splatBase64: "",
       model: response.headers.get("X-Atlas-Model") ?? "vggt-1b-tsdf",
       vertexCount: parseHeaderInt(response.headers, "X-Atlas-Vertices", 0),
       triangleCount: parseHeaderInt(response.headers, "X-Atlas-Triangles", 0),

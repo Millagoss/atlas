@@ -14,6 +14,8 @@ import {
   Raycaster,
   Vector2,
   MeshNormalMaterial,
+  type AmbientLight,
+  type DirectionalLight,
   type Material,
   type Object3D,
   type Texture,
@@ -33,6 +35,12 @@ import {
   loadGlbModel,
   resolveGlbViewModeMaterial,
 } from "./glb.js";
+import {
+  extractSplatSource,
+  loadSplatModel,
+  type SplatBounds,
+  type SplatViewerHandle,
+} from "./splat.js";
 import { exportSceneGroupToGLB } from "./export.js";
 import type { Vec3 } from "./framing.js";
 import {
@@ -108,6 +116,8 @@ export class Viewer {
   private scene: Scene | null = null;
   private camera: PerspectiveCamera | null = null;
   private sceneGroup: Group | null = null;
+  private ambientLight: AmbientLight | null = null;
+  private directionalLight: DirectionalLight | null = null;
   private animationId: number | null = null;
   private disposed = false;
   private controls: CameraControls | null = null;
@@ -143,6 +153,10 @@ export class Viewer {
   private depthScale = 1.0;
   private verticalScale = 0.65;
   private isGlbScene = false;
+  private isSplatScene = false;
+  private splatViewerHandle: SplatViewerHandle | null = null;
+  private splatBounds: SplatBounds | null = null;
+  private splatSettlingFrames = 0;
 
   private readonly onNavigation: NavigationCallback = () => {
     this.requestRender();
@@ -186,7 +200,9 @@ export class Viewer {
     this.camera.position.set(0, 0, 5);
     this.camera.lookAt(0, 0, 0);
 
-    const { directional } = setupLighting(this.scene, this.lightingConfig);
+    const { ambient, directional } = setupLighting(this.scene, this.lightingConfig);
+    this.ambientLight = ambient;
+    this.directionalLight = directional;
     console.log("[Atlas Viewer] Lighting Configured");
 
     const shadowSupported = detectShadowSupport(this.renderer);
@@ -229,9 +245,23 @@ export class Viewer {
     console.log("[Atlas Viewer] Scene Updated");
   }
 
+  private isReconstructedScene(): boolean {
+    return this.isGlbScene || this.isSplatScene;
+  }
+
   private setScene(spatialScene: SpatialScene, textureUrl?: string): void {
     this.currentSpatialScene = spatialScene;
     this.isGlbScene = extractGlbSource(spatialScene.metadata) !== null;
+    this.isSplatScene = extractSplatSource(spatialScene.metadata) !== null;
+    const reconstructed = this.isReconstructedScene();
+    if (this.ambientLight) {
+      this.ambientLight.intensity = reconstructed ? 1.85 : this.lightingConfig.ambientIntensity;
+    }
+    if (this.directionalLight) {
+      this.directionalLight.intensity = reconstructed
+        ? 0.75
+        : this.lightingConfig.directionalIntensity;
+    }
     this.clearSceneGroup();
     if (!this.sceneGroup) return;
 
@@ -257,9 +287,9 @@ export class Viewer {
     }
 
     this.buildSceneGraph(spatialScene, this.sceneGroup);
-    this.sceneGroup.scale.z = this.isGlbScene ? 1.0 : this.depthScale;
+    this.sceneGroup.scale.z = reconstructed ? 1.0 : this.depthScale;
     this.validateAndLogOrientation(spatialScene);
-    if (!this.isGlbScene) {
+    if (!reconstructed) {
       this.applyTexture(textureUrl ?? this.config.textureUrl);
     }
 
@@ -433,7 +463,7 @@ export class Viewer {
 
   setDepthScale(scale: number): void {
     this.depthScale = Math.max(0.1, Math.min(5.0, scale));
-    if (this.sceneGroup?.scale && !this.isGlbScene) {
+    if (this.sceneGroup?.scale && !this.isReconstructedScene()) {
       this.sceneGroup.scale.z = this.depthScale;
     }
     this.requestRender();
@@ -860,6 +890,9 @@ export class Viewer {
   /** Force a render on the next animation frame (e.g. after scene load). */
   requestRender(): void {
     this.needsRender = true;
+    if (this.splatViewerHandle) {
+      this.splatSettlingFrames = 4;
+    }
     if (!this.renderLoopActive && !this.disposed) {
       this.startRenderLoop();
     }
@@ -890,7 +923,7 @@ export class Viewer {
   }
 
   private updateMeshMaterials(texture: Texture | null): void {
-    if (!this.sceneGroup) return;
+    if (!this.sceneGroup || this.isSplatScene) return;
     const disposeMat = (m: Material) => {
       if ("map" in m && m.map) {
         (m as { map: unknown }).map = null;
@@ -924,7 +957,7 @@ export class Viewer {
         disposeMaterialEntry(oldMat);
       }
 
-      if (this.shadowsEnabled && nodeName !== "image-plane") {
+      if (this.shadowsEnabled && nodeName !== "image-plane" && !this.isReconstructedScene()) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
       }
@@ -955,7 +988,7 @@ export class Viewer {
 
   private frameScene(): void {
     if (this.controls && this.sceneGroup) {
-      this.controls.resetForScene(this.sceneGroup);
+      this.controls.resetForScene(this.sceneGroup, this.splatBounds);
       this.requestRender();
     }
   }
@@ -965,6 +998,16 @@ export class Viewer {
     this.clearMeasurementHelper();
     this.measureStart = null;
     this.measureResult = null;
+    this.splatBounds = null;
+    this.splatSettlingFrames = 0;
+    if (this.splatViewerHandle) {
+      const handle = this.splatViewerHandle;
+      this.splatViewerHandle = null;
+      handle.group.parent?.remove(handle.group);
+      void handle.dispose().catch(() => {
+        /* ignore splat viewer disposal errors during teardown */
+      });
+    }
     if (!this.sceneGroup) return;
 
     this.sceneGroup.traverse((obj) => {
@@ -1065,6 +1108,8 @@ export class Viewer {
       }
     } else if (node.name === "reconstructed-glb") {
       void this.attachGlbToGroup(group, spatialScene);
+    } else if (node.name === "reconstructed-splat") {
+      void this.attachSplatToGroup(group, spatialScene);
     } else if (
       node.kind === "category" ||
       node.kind === "object" ||
@@ -1104,14 +1149,13 @@ export class Viewer {
         return;
       }
 
-      if (this.shadowsEnabled) {
-        loadedScene.traverse((obj) => {
-          if (obj instanceof Mesh) {
-            obj.castShadow = true;
-            obj.receiveShadow = true;
-          }
-        });
-      }
+      // Interior room GLB ceilings block overhead directional lights if castShadow is enabled.
+      loadedScene.traverse((obj) => {
+        if (obj instanceof Mesh) {
+          obj.castShadow = false;
+          obj.receiveShadow = false;
+        }
+      });
 
       targetGroup.add(loadedScene);
       if (this.viewMode !== "textured") {
@@ -1122,6 +1166,30 @@ export class Viewer {
       console.log("[Atlas Viewer] GLB Scene Loaded");
     } catch (err) {
       console.error("[Atlas Viewer] Failed to load GLB scene:", err);
+    }
+  }
+
+  private async attachSplatToGroup(targetGroup: Group, spatialScene: SpatialScene): Promise<void> {
+    const source = extractSplatSource(spatialScene.metadata);
+    if (!source) return;
+
+    try {
+      const handle = await loadSplatModel(source);
+      if (this.disposed || this.currentSpatialScene?.id !== spatialScene.id) {
+        void handle.dispose().catch(() => {
+          /* ignore cancelled splat load cleanup */
+        });
+        return;
+      }
+
+      this.splatViewerHandle = handle;
+      this.splatBounds = handle.bounds;
+      targetGroup.add(handle.group);
+      this.frameScene();
+      this.requestRender();
+      console.log("[Atlas Viewer] Splat Scene Loaded");
+    } catch (err) {
+      console.error("[Atlas Viewer] Failed to load Gaussian Splat scene:", err);
     }
   }
 
@@ -1347,15 +1415,22 @@ export class Viewer {
 
       const transitioning = this.controls?.update(delta) ?? false;
       const animating = this.isAnimating() || transitioning;
-      const shouldRender = this.needsRender || animating;
+      const splatActive = Boolean(
+        this.splatViewerHandle &&
+        (this.splatSettlingFrames > 0 || this.splatViewerHandle.isSortRunning()),
+      );
+      const shouldRender = this.needsRender || animating || splatActive;
 
       if (shouldRender && this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
         this.recordFrameTime(delta);
         this.needsRender = false;
+        if (this.splatSettlingFrames > 0) {
+          this.splatSettlingFrames--;
+        }
       }
 
-      if (animating || this.needsRender) {
+      if (animating || this.needsRender || splatActive) {
         this.animationId = requestAnimationFrame(animate);
       } else {
         this.animationId = null;
