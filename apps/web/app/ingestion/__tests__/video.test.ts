@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { AssetRegistry } from "@atlas/shared";
-import { createMockReconstructionProvider } from "@atlas/ai-engine";
+import {
+  createMockReconstructionProvider,
+  createMockSplatReconstructionProvider,
+} from "@atlas/ai-engine";
 import {
   computeKeyframeTimestamps,
   computeScaledDimensions,
@@ -86,5 +89,33 @@ describe("Video ingestion & keyframe sampling", () => {
     expect(outcome.data.scene.metadata["glbBytes"]).toBeInstanceOf(Uint8Array);
     expect(registry.size()).toBe(3);
     expect(logs.some((l) => l.includes("GLB Reconstruction Completed"))).toBe(true);
+  });
+
+  it("ingestVideo supports 3D Gaussian Splat (.splat) pipelines", async () => {
+    const registry = new AssetRegistry();
+    const pipeline = createVideoIngestionPipeline({
+      reconstructionProvider: createMockSplatReconstructionProvider(),
+    });
+    const logs: string[] = [];
+
+    const outcome = await ingestVideo(
+      { name: "room-scan.mp4", size: 2048, type: "video/mp4" } as unknown as File,
+      {
+        registry,
+        pipeline,
+        extractor: fakeVideoExtractor(),
+        logger: {
+          log: (_level, message) => logs.push(message),
+        },
+      },
+    );
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error("expected success");
+
+    expect(outcome.data.mesh.format).toBe("splat");
+    expect(outcome.data.scene.root.children[0]?.name).toBe("reconstructed-splat");
+    expect(outcome.data.scene.metadata["splatBytes"]).toBeInstanceOf(Uint8Array);
+    expect(logs.some((l) => l.includes("Splat Reconstruction Completed"))).toBe(true);
   });
 });

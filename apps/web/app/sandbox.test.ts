@@ -577,8 +577,15 @@ describe("sandbox state store", () => {
 
     expect(switched.reconstructionBackend).toBe("remote");
 
-    const reset = sandboxReducer(switched, { type: "RESET" });
+    const formatSwitched = sandboxReducer(switched, {
+      type: "SET_RECONSTRUCTION_FORMAT",
+      payload: "glb",
+    });
+    expect(formatSwitched.reconstructionFormat).toBe("glb");
+
+    const reset = sandboxReducer(formatSwitched, { type: "RESET" });
     expect(reset.reconstructionBackend).toBe("mock");
+    expect(reset.reconstructionFormat).toBe("splat");
   });
 
   it("unknown action returns state unchanged", () => {

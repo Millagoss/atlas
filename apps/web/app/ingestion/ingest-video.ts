@@ -16,7 +16,7 @@ import {
   VIDEO_ASSET_CONTEXT_KEY,
   VIDEO_FRAMES_CONTEXT_KEY,
 } from "./constants.js";
-import type { VideoMetadataExtractor } from "./extract-video.js";
+import type { BrowserVideoExtractorOptions, VideoMetadataExtractor } from "./extract-video.js";
 import type { IngestionLogger } from "./ingest.js";
 import { validateVideoFile, type VideoFileInput } from "./validate.js";
 
@@ -24,6 +24,7 @@ export interface VideoIngestionDeps {
   readonly registry: AssetRegistry;
   readonly pipeline: Pipeline;
   readonly extractor: VideoMetadataExtractor;
+  readonly extractorOptions?: BrowserVideoExtractorOptions;
   readonly logger: IngestionLogger;
 }
 
@@ -45,7 +46,7 @@ export async function ingestVideo(
   file: File,
   deps: VideoIngestionDeps,
 ): Promise<VideoIngestionOutcome> {
-  const { registry, pipeline, extractor, logger } = deps;
+  const { registry, pipeline, extractor, extractorOptions, logger } = deps;
 
   logger.log("info", `Video Selected: ${(file as VideoFileInput).name}`);
 
@@ -56,7 +57,7 @@ export async function ingestVideo(
   }
   logger.log("info", "Video Validation Passed");
 
-  const extracted = await extractor.extract(file);
+  const extracted = await extractor.extract(file, extractorOptions);
   if (!extracted.ok) {
     logger.log("error", `Video Extraction Failed: ${extracted.error.message}`);
     return extracted;
@@ -108,7 +109,9 @@ export async function ingestVideo(
 
   logger.log(
     "info",
-    `GLB Reconstruction Completed: ${mesh.model} (${String(mesh.vertexCount)} vertices, ${String(mesh.triangleCount)} triangles)`,
+    mesh.format === "splat"
+      ? `Splat Reconstruction Completed: ${mesh.model} (${String(mesh.vertexCount)} splats)`
+      : `GLB Reconstruction Completed: ${mesh.model} (${String(mesh.vertexCount)} vertices, ${String(mesh.triangleCount)} triangles)`,
   );
 
   return {

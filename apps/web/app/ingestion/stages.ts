@@ -213,6 +213,7 @@ export const buildMeshSpatialSceneStage: PipelineStage = {
     const video = ctx.get<VideoAsset>(VIDEO_ASSET_CONTEXT_KEY);
     const mesh = ctx.get<MeshAsset>(MESH_ASSET_CONTEXT_KEY);
     if (video && mesh) {
+      const isSplat = mesh.format === "splat";
       const scene = createSpatialScene({
         mimeType: "application/json",
         dimensions: video.dimensions,
@@ -223,7 +224,7 @@ export const buildMeshSpatialSceneStage: PipelineStage = {
           children: [
             {
               id: generateId(),
-              name: "reconstructed-glb",
+              name: isSplat ? "reconstructed-splat" : "reconstructed-glb",
               kind: "mesh",
               children: [],
             },
@@ -235,7 +236,14 @@ export const buildMeshSpatialSceneStage: PipelineStage = {
           meshAssetId: mesh.id,
           model: mesh.model,
           format: mesh.format,
-          glbBytes: mesh.metadata["glbBytes"],
+          ...(isSplat
+            ? {
+                splatBytes: mesh.metadata["splatBytes"],
+                splatCount: mesh.vertexCount,
+              }
+            : {
+                glbBytes: mesh.metadata["glbBytes"],
+              }),
           meshVertexCount: mesh.vertexCount,
           meshTriangleCount: mesh.triangleCount,
           meshGenerationTimeMs: mesh.processingTime,
