@@ -1,0 +1,70 @@
+version: "2.0"
+
+services:
+  atlas-splat-worker:
+    image: nvidia/cuda@sha256:457a4076c56025f51217bff647ca631c7880ad3dbf546b03728ba98297ebbc22
+    command: ["/bin/bash", "-lc"]
+    args:
+      - |
+        set -euo pipefail
+        export DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+        export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
+        export PYTHONPATH=/opt/vggt HF_HOME=/app/.cache/huggingface
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends curl git libgl1 libglib2.0-0 libgomp1 python3-pip
+        rm -rf /var/lib/apt/lists/*
+        python3 -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu121 torch==2.4.0 torchvision==0.19.0
+        python3 -m pip install --no-cache-dir numpy==1.26.4 'Pillow>=10' 'huggingface_hub>=0.25' einops safetensors 'fastapi>=0.115' 'uvicorn>=0.32'
+        python3 -m pip install --no-cache-dir 'https://github.com/nerfstudio-project/gsplat/releases/download/v1.4.0/gsplat-1.4.0%2Bpt24cu121-cp310-cp310-linux_x86_64.whl#sha256=2efb8b8f4ad3275db05707fa6f9cf110482e7fd269c78a4cc7dc5b08cfc957ff'
+        git init /opt/vggt
+        git -C /opt/vggt fetch --depth 1 https://github.com/facebookresearch/vggt.git a288dd0f14786c93483e45524328726ab7b1b4ce
+        git -C /opt/vggt checkout FETCH_HEAD
+        mkdir -p /app
+        cd /app
+        for file in akash_app.py splat_reconstruction.py; do
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/Millagoss/atlas/REPLACE_WITH_ATLAS_COMMIT/workers/video-to-splat/$file" -o "$file"
+        done
+        exec python3 -m uvicorn akash_app:app --host 0.0.0.0 --port 8000 --workers 1
+    env:
+      - ATLAS_MAX_FRAMES=8
+      - ATLAS_MAX_STEPS=400
+      - ATLAS_MAX_SPLATS=64000
+      - ATLAS_WORKER_TOKEN=ac-secret://ATLAS_WORKER_TOKEN
+    expose:
+      - port: 8000
+        as: 80
+        to:
+          - global: true
+        http_options:
+          max_body_size: 8388608
+          next_tries: 1
+
+profiles:
+  compute:
+    atlas-splat-worker:
+      resources:
+        cpu:
+          units: 4
+        memory:
+          size: 16Gi
+        storage:
+          - size: 20Gi
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              nvidia:
+                - model: v100
+                  ram: 32Gi
+  placement:
+    dcloud:
+      pricing:
+        atlas-splat-worker:
+          denom: uact
+          amount: 1000
+
+deployment:
+  atlas-splat-worker:
+    dcloud:
+      profile: atlas-splat-worker
+      count: 1

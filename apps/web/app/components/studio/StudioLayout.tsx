@@ -26,6 +26,7 @@ export function StudioLayout() {
     activeCategoryFilter,
     pipelineStatus,
     pipelineStages,
+    ingestionError,
     cameraState,
     viewerDiagnostics,
     isProcessing,
@@ -95,7 +96,11 @@ export function StudioLayout() {
             <div className="rounded-md border bg-muted/60 px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
               {isProcessing
                 ? `Processing (${String(completedStages)}/${String(pipelineStages.length)})…`
-                : `${pipelineStatus} · ${String(objects.length)} objects`}
+                : meshAsset
+                  ? meshAsset.format === "splat"
+                    ? `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.vertexCount.toLocaleString()} splats`
+                    : `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.triangleCount.toLocaleString()} tris`
+                  : `${pipelineStatus} · ${String(objects.length)} objects`}
             </div>
           ) : null}
 
@@ -112,9 +117,27 @@ export function StudioLayout() {
           ) : null}
 
           <ImageUploader />
-          <VideoUploader />
+          <VideoUploader inlineError={false} />
         </div>
       </header>
+
+      {ingestionError ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger shrink-0"
+        >
+          <span className="font-medium truncate">{ingestionError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              dispatch({ type: "SET_INGESTION_ERROR", payload: null });
+            }}
+            className="rounded border border-danger/40 px-2 py-0.5 text-[11px] hover:bg-danger/10 shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {/* Main 3-Pane Studio Workspace */}
       <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[290px_1fr_320px] gap-3 p-3 overflow-hidden">
@@ -244,9 +267,47 @@ export function StudioLayout() {
                   </div>
                 );
               })
+            ) : meshAsset ? (
+              <div className="rounded-md border bg-muted/40 p-3 text-xs space-y-2">
+                <div className="font-semibold text-foreground">
+                  {meshAsset.format === "splat"
+                    ? "3D Gaussian Splat Reconstruction"
+                    : "3D Mesh Reconstruction"}
+                </div>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+                  <span className="text-muted-foreground">Model</span>
+                  <span className="font-mono text-foreground">{meshAsset.model}</span>
+                  <span className="text-muted-foreground">
+                    {meshAsset.format === "splat" ? "Splats" : "Vertices"}
+                  </span>
+                  <span className="font-mono text-foreground">
+                    {meshAsset.vertexCount.toLocaleString()}
+                  </span>
+                  {meshAsset.format === "glb" ? (
+                    <>
+                      <span className="text-muted-foreground">Triangles</span>
+                      <span className="font-mono text-foreground">
+                        {meshAsset.triangleCount.toLocaleString()}
+                      </span>
+                    </>
+                  ) : null}
+                  <span className="text-muted-foreground">Time</span>
+                  <span className="font-mono text-foreground">
+                    {`${String(meshAsset.processingTime)}ms`}
+                  </span>
+                </div>
+                {meshAsset.model === "mock-room-glb" || meshAsset.model === "mock-room-splat" ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    Mock preview active — switch the header toggle to a cloud GPU for real video
+                    reconstruction.
+                  </p>
+                ) : null}
+              </div>
             ) : (
               <p className="py-6 text-center text-xs text-muted-foreground">
-                {objects.length === 0 ? "Upload an image to populate scene objects" : "No matches"}
+                {objects.length === 0
+                  ? "Upload an image or scan a room video to populate the scene"
+                  : "No matches"}
               </p>
             )}
           </div>
@@ -411,6 +472,20 @@ export function StudioLayout() {
               <span className="font-mono text-foreground">
                 {meshAsset?.model ?? semanticAsset?.model ?? "—"}
               </span>
+
+              {meshAsset ? (
+                <>
+                  <span className="text-muted-foreground">
+                    {meshAsset.format === "splat" ? "Splats" : "Triangles"}
+                  </span>
+                  <span className="font-mono text-foreground">
+                    {(meshAsset.format === "splat"
+                      ? meshAsset.vertexCount
+                      : meshAsset.triangleCount
+                    ).toLocaleString()}
+                  </span>
+                </>
+              ) : null}
 
               <span className="text-muted-foreground">Active Meshes</span>
               <span className="font-mono text-foreground">
