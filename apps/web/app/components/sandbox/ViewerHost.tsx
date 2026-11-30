@@ -139,8 +139,11 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
     if (!viewer || !spatialScene || isExporting) return;
     setIsExporting(true);
     try {
-      const buffer = await viewer.exportToGLB();
-      const blob = new Blob([buffer], { type: "model/gltf-binary" });
+      const rawGlbBytes = spatialScene.metadata["glbBytes"];
+      const blob =
+        rawGlbBytes instanceof Uint8Array
+          ? new Blob([new Uint8Array(rawGlbBytes)], { type: "model/gltf-binary" })
+          : new Blob([await viewer.exportToGLB()], { type: "model/gltf-binary" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -151,6 +154,10 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
       setIsExporting(false);
     }
   };
+
+  const isGlbScene = Boolean(
+    spatialScene?.metadata["glbBytes"] ?? spatialScene?.metadata["glbUrl"],
+  );
 
   return (
     <div
@@ -260,24 +267,30 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
           </div>
         </div>
 
-        {/* Depth Extrusion Multiplier */}
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">
-            Extrusion: <span className="font-mono text-foreground">{depthScale.toFixed(1)}x</span>
+        {/* Depth Extrusion Multiplier (2.5D single-image scenes only) */}
+        {isGlbScene ? (
+          <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
+            True 3D GLB Mesh
           </span>
-          <input
-            type="range"
-            min="0.2"
-            max="3.0"
-            step="0.1"
-            value={depthScale}
-            onChange={(e) => {
-              handleDepthScaleChange(parseFloat(e.target.value));
-            }}
-            className="h-1.5 w-24 cursor-pointer accent-primary"
-            title="Multiply 3D depth extrusion"
-          />
-        </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Extrusion: <span className="font-mono text-foreground">{depthScale.toFixed(1)}x</span>
+            </span>
+            <input
+              type="range"
+              min="0.2"
+              max="3.0"
+              step="0.1"
+              value={depthScale}
+              onChange={(e) => {
+                handleDepthScaleChange(parseFloat(e.target.value));
+              }}
+              className="h-1.5 w-24 cursor-pointer accent-primary"
+              title="Multiply 3D depth extrusion"
+            />
+          </div>
+        )}
 
         {/* Auto-Orbit Turntable & Tools */}
         <div className="flex items-center gap-1.5">
@@ -331,7 +344,7 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
         />
         {!spatialScene ? (
           <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
-            Upload an image to render the scene
+            Upload an image or scan a room video to render the 3D scene
           </p>
         ) : (
           <>

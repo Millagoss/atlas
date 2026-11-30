@@ -6,6 +6,7 @@ import { useSandbox } from "../../stores/sandbox";
 import { useObjectGrouping } from "../../stores/useObjectGrouping";
 import { downloadSpatialSceneJson } from "../../utils/export";
 import { ImageUploader } from "../sandbox/ImageUploader";
+import { VideoUploader } from "../sandbox/VideoUploader";
 import { ViewerHost } from "../sandbox/ViewerHost";
 
 export function StudioLayout() {
@@ -19,6 +20,7 @@ export function StudioLayout() {
     depthMap,
     semanticAsset,
     sceneObjectsAsset,
+    meshAsset,
     spatialScene,
     selectedObjectId,
     activeCategoryFilter,
@@ -110,6 +112,7 @@ export function StudioLayout() {
           ) : null}
 
           <ImageUploader />
+          <VideoUploader />
         </div>
       </header>
 
@@ -402,8 +405,12 @@ export function StudioLayout() {
                   : "—"}
               </span>
 
-              <span className="text-muted-foreground">Semantics Model</span>
-              <span className="font-mono text-foreground">{semanticAsset?.model ?? "—"}</span>
+              <span className="text-muted-foreground">
+                {meshAsset ? "3D Model" : "Semantics Model"}
+              </span>
+              <span className="font-mono text-foreground">
+                {meshAsset?.model ?? semanticAsset?.model ?? "—"}
+              </span>
 
               <span className="text-muted-foreground">Active Meshes</span>
               <span className="font-mono text-foreground">

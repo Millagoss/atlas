@@ -19,6 +19,32 @@ export const SUPPORTED_IMAGE_TYPE_SET: ReadonlySet<string> = new Set(SUPPORTED_I
  */
 export const MAX_IMAGE_FILE_SIZE = 25 * 1024 * 1024;
 
+/** MIME types accepted by the video ingestion workflow. */
+export const SUPPORTED_VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"] as const;
+
+export type SupportedVideoType = (typeof SUPPORTED_VIDEO_TYPES)[number];
+
+/** Lookup set for O(1) video MIME checks. */
+export const SUPPORTED_VIDEO_TYPE_SET: ReadonlySet<string> = new Set(SUPPORTED_VIDEO_TYPES);
+
+/** Maximum accepted video file size (200 MiB). */
+export const MAX_VIDEO_FILE_SIZE = 200 * 1024 * 1024;
+
+/** Default number of evenly spaced keyframes sampled from a video. */
+export const DEFAULT_VIDEO_KEYFRAMES = 16;
+
+/** Longest frame edge (px) sampled in the browser to match VGGT-1B input scale. */
+export const DEFAULT_VIDEO_FRAME_MAX_DIM = 518;
+
+/** Key under which the ingested {@link VideoAsset} is stored in the pipeline context. */
+export const VIDEO_ASSET_CONTEXT_KEY = "videoAsset";
+
+/** Key under which sampled video frames are stored in the pipeline context. */
+export const VIDEO_FRAMES_CONTEXT_KEY = "videoFrames";
+
+/** Key under which the reconstructed {@link MeshAsset} is stored in the pipeline context. */
+export const MESH_ASSET_CONTEXT_KEY = "meshAsset";
+
 /**
  * Key under which the ingested {@link ImageAsset} is stored in the
  * {@link PipelineContext} so downstream stages can retrieve it.
