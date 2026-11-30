@@ -6,23 +6,35 @@
 // and testable: they only read/write assets through the pipeline context.
 
 import { Pipeline, type PipelineStage } from "@atlas/pipeline";
-import type { DepthProvider, SegmentationProvider } from "@atlas/ai-engine";
-import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
 import type {
-  DepthAsset,
-  ImageAsset,
-  SceneAnalysisAsset,
-  SceneObjectCollectionAsset,
-  SemanticAsset,
+  DepthProvider,
+  ReconstructionFrameInput,
+  ReconstructionProvider,
+  SegmentationProvider,
+} from "@atlas/ai-engine";
+import type { SceneAnalyzer, SceneObjectAssembler, SpatialSceneBuilder } from "@atlas/scene-engine";
+import {
+  createSpatialScene,
+  generateId,
+  type DepthAsset,
+  type ImageAsset,
+  type MeshAsset,
+  type SceneAnalysisAsset,
+  type SceneObjectCollectionAsset,
+  type SemanticAsset,
+  type VideoAsset,
 } from "@atlas/shared";
 
 import {
   DEPTH_ASSET_CONTEXT_KEY,
   IMAGE_ASSET_CONTEXT_KEY,
+  MESH_ASSET_CONTEXT_KEY,
   SCENE_ANALYSIS_CONTEXT_KEY,
   SCENE_OBJECTS_CONTEXT_KEY,
   SEMANTIC_ASSET_CONTEXT_KEY,
   SPATIAL_SCENE_CONTEXT_KEY,
+  VIDEO_ASSET_CONTEXT_KEY,
+  VIDEO_FRAMES_CONTEXT_KEY,
 } from "./constants.js";
 
 /**
@@ -162,6 +174,99 @@ export function createIngestionPipeline(deps: IngestionPipelineDeps): Pipeline {
       createAnalyzeSceneStage(deps.sceneAnalyzer),
       createAssembleSceneObjectsStage(deps.sceneObjectAssembler),
       createBuildSpatialSceneStage(deps.sceneBuilder),
+    ],
+  });
+}
+
+/** Marker stage where the ingested {@link VideoAsset} enters the 3D reconstruction pipeline. */
+export const ingestVideoStage: PipelineStage = {
+  name: "ingest-video",
+  execute: (ctx) => Promise.resolve(ctx),
+};
+
+/**
+ * Create the 3D mesh reconstruction stage. Reads {@link VideoAsset} and sampled
+ * keyframes from the context, invokes {@link ReconstructionProvider}, and stores
+ * the resulting {@link MeshAsset} under {@link MESH_ASSET_CONTEXT_KEY}.
+ */
+export function createReconstructMeshStage(provider: ReconstructionProvider): PipelineStage {
+  return {
+    name: "reconstruct-mesh",
+    execute: async (ctx) => {
+      const video = ctx.get<VideoAsset>(VIDEO_ASSET_CONTEXT_KEY);
+      const frames = ctx.get<readonly ReconstructionFrameInput[]>(VIDEO_FRAMES_CONTEXT_KEY);
+      if (video && frames) {
+        const mesh = await provider.reconstruct({ video, frames });
+        ctx.set(MESH_ASSET_CONTEXT_KEY, mesh);
+      }
+      return ctx;
+    },
+  };
+}
+
+/**
+ * Build a canonical {@link SpatialScene} wrapping a reconstructed `.glb` {@link MeshAsset}.
+ */
+export const buildMeshSpatialSceneStage: PipelineStage = {
+  name: "build-spatial-scene",
+  execute: (ctx) => {
+    const video = ctx.get<VideoAsset>(VIDEO_ASSET_CONTEXT_KEY);
+    const mesh = ctx.get<MeshAsset>(MESH_ASSET_CONTEXT_KEY);
+    if (video && mesh) {
+      const scene = createSpatialScene({
+        mimeType: "application/json",
+        dimensions: video.dimensions,
+        root: {
+          id: generateId(),
+          name: "root",
+          kind: "root",
+          children: [
+            {
+              id: generateId(),
+              name: "reconstructed-glb",
+              kind: "mesh",
+              children: [],
+            },
+          ],
+        },
+        metadata: {
+          sourceVideoId: video.id,
+          sourceType: "video",
+          meshAssetId: mesh.id,
+          model: mesh.model,
+          format: mesh.format,
+          glbBytes: mesh.metadata["glbBytes"],
+          meshVertexCount: mesh.vertexCount,
+          meshTriangleCount: mesh.triangleCount,
+          meshGenerationTimeMs: mesh.processingTime,
+          vertexCount: mesh.vertexCount,
+          triangleCount: mesh.triangleCount,
+          frameCount: video.frameCount,
+          durationSeconds: video.durationSeconds,
+          processingTimeMs: mesh.processingTime,
+        },
+      });
+      ctx.set(SPATIAL_SCENE_CONTEXT_KEY, scene);
+    }
+    return Promise.resolve(ctx);
+  },
+};
+
+export interface VideoIngestionPipelineDeps {
+  readonly reconstructionProvider: ReconstructionProvider;
+}
+
+/**
+ * Build the video-to-GLB reconstruction pipeline:
+ *
+ *   ingest-video → reconstruct-mesh → build-spatial-scene
+ */
+export function createVideoIngestionPipeline(deps: VideoIngestionPipelineDeps): Pipeline {
+  return new Pipeline({
+    stages: [
+      ingestVideoStage,
+      createReconstructMeshStage(deps.reconstructionProvider),
+      buildMeshSpatialSceneStage,
     ],
   });
 }

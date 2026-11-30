@@ -5,42 +5,36 @@
 // testable with plain objects and reusable for non-browser sources.
 
 import type { AtlasResult } from "@atlas/shared";
-import { MAX_IMAGE_FILE_SIZE, SUPPORTED_IMAGE_TYPE_SET } from "./constants.js";
+import {
+  MAX_IMAGE_FILE_SIZE,
+  MAX_VIDEO_FILE_SIZE,
+  SUPPORTED_IMAGE_TYPE_SET,
+  SUPPORTED_VIDEO_TYPE_SET,
+} from "./constants.js";
 
 /**
- * Minimal structural shape validated by {@link validateImageFile}.
- *
- * The browser `File` type satisfies this structurally, but tests can pass plain
- * objects without constructing real blobs.
+ * Minimal structural shape validated by {@link validateImageFile} and
+ * {@link validateVideoFile}.
  */
-export interface ImageFileInput {
+export interface MediaFileInput {
   readonly name: string;
   readonly size: number;
   readonly type: string;
 }
 
-/** Error codes emitted by image-file validation. */
+export type ImageFileInput = MediaFileInput;
+export type VideoFileInput = MediaFileInput;
+
+/** Error codes emitted by file validation. */
 export type ImageFileError =
   "FILE_EMPTY" | "FILE_TOO_LARGE" | "FILE_UNSUPPORTED_TYPE" | "FILE_MISSING_TYPE";
 
-/**
- * Validate a candidate image file against the ingestion rules.
- *
- * Rules, in order:
- * 1. `type` must be non-empty.
- * 2. `type` must be one of {@link SUPPORTED_IMAGE_TYPES}.
- * 3. `size` must be greater than zero (reject empty files).
- * 4. `size` must not exceed {@link MAX_IMAGE_FILE_SIZE}.
- *
- * @example
- * ```ts
- * const result = validateImageFile({ name: "a.png", size: 1024, type: "image/png" });
- * if (result.ok) {
- *   // proceed with result.data
- * }
- * ```
- */
-export function validateImageFile(file: ImageFileInput): AtlasResult<ImageFileInput> {
+function validateMediaFile(
+  file: MediaFileInput,
+  allowedTypes: ReadonlySet<string>,
+  supportedLabel: string,
+  maxBytes: number,
+): AtlasResult<MediaFileInput> {
   if (!file.type) {
     return {
       ok: false,
@@ -48,12 +42,12 @@ export function validateImageFile(file: ImageFileInput): AtlasResult<ImageFileIn
     };
   }
 
-  if (!SUPPORTED_IMAGE_TYPE_SET.has(file.type)) {
+  if (!allowedTypes.has(file.type)) {
     return {
       ok: false,
       error: {
         code: "FILE_UNSUPPORTED_TYPE",
-        message: `Unsupported file type "${file.type}". Supported: JPEG, PNG, WEBP.`,
+        message: `Unsupported file type "${file.type}". Supported: ${supportedLabel}.`,
       },
     };
   }
@@ -65,8 +59,8 @@ export function validateImageFile(file: ImageFileInput): AtlasResult<ImageFileIn
     };
   }
 
-  if (file.size > MAX_IMAGE_FILE_SIZE) {
-    const mib = Math.round(MAX_IMAGE_FILE_SIZE / (1024 * 1024));
+  if (file.size > maxBytes) {
+    const mib = Math.round(maxBytes / (1024 * 1024));
     return {
       ok: false,
       error: {
@@ -77,4 +71,14 @@ export function validateImageFile(file: ImageFileInput): AtlasResult<ImageFileIn
   }
 
   return { ok: true, data: file };
+}
+
+/** Validate a candidate image file against image ingestion rules. */
+export function validateImageFile(file: ImageFileInput): AtlasResult<ImageFileInput> {
+  return validateMediaFile(file, SUPPORTED_IMAGE_TYPE_SET, "JPEG, PNG, WEBP", MAX_IMAGE_FILE_SIZE);
+}
+
+/** Validate a candidate video file against video ingestion rules. */
+export function validateVideoFile(file: VideoFileInput): AtlasResult<VideoFileInput> {
+  return validateMediaFile(file, SUPPORTED_VIDEO_TYPE_SET, "MP4, WEBM, MOV", MAX_VIDEO_FILE_SIZE);
 }

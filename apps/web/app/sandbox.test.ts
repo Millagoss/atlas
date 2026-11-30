@@ -566,6 +566,21 @@ describe("sandbox state store", () => {
     expect(reset.focusObjectRequest).toBeNull();
   });
 
+  it("selects a remote reconstruction backend and defaults to mock after reset", () => {
+    expect(initialState.reconstructionBackend).toBe("mock");
+    expect(initialState.meshAsset).toBeNull();
+
+    const switched = sandboxReducer(initialState, {
+      type: "SET_RECONSTRUCTION_BACKEND",
+      payload: "remote",
+    });
+
+    expect(switched.reconstructionBackend).toBe("remote");
+
+    const reset = sandboxReducer(switched, { type: "RESET" });
+    expect(reset.reconstructionBackend).toBe("mock");
+  });
+
   it("unknown action returns state unchanged", () => {
     const next = sandboxReducer(initialState, { type: "UNKNOWN" } as never);
     expect(next).toBe(initialState);
