@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { PipelineEvent } from "@atlas/pipeline";
 
-import { ingestImage, type IngestionLogLevel } from "../ingestion/ingest";
+import { ingestImage, ingestVideo, type IngestionLogLevel } from "../ingestion/index";
 import { useAtlasServices } from "./atlas";
-import { useSandbox, type PipelineStageInfo } from "./sandbox";
+import { useSandbox, type PipelineStageInfo, type ReconstructionBackend } from "./sandbox";
 
-const INGESTION_STAGES = [
+const IMAGE_INGESTION_STAGES = [
   "ingest-image",
   "generate-depth",
   "generate-semantics",
@@ -14,8 +14,10 @@ const INGESTION_STAGES = [
   "build-spatial-scene",
 ] as const;
 
-function initialStages(): PipelineStageInfo[] {
-  return INGESTION_STAGES.map((name) => ({ name, status: "pending", durationMs: null }));
+const VIDEO_INGESTION_STAGES = ["ingest-video", "reconstruct-mesh", "build-spatial-scene"] as const;
+
+function buildStageList(names: readonly string[]): PipelineStageInfo[] {
+  return names.map((name) => ({ name, status: "pending", durationMs: null }));
 }
 
 /** Safely pull an error message out of a pipeline event's `unknown` payload. */
@@ -29,22 +31,27 @@ function extractEventErrorMessage(data: unknown): string | undefined {
 }
 
 /**
- * Sandbox-facing ingestion controller.
- *
- * Wires the ingestion orchestrator to the sandbox store and to the pipeline's
- * lifecycle events, exposing a single `ingest(file)` action plus derived
- * `isProcessing` state to UI components.
+ * Sandbox-facing ingestion controller for both image-to-2.5D and video-to-GLB workflows.
  */
 export function useIngestion() {
   const services = useAtlasServices();
   const { state, dispatch } = useSandbox();
-  const { registry, pipeline, extractor, groupedSceneObjectAssembler, sceneBuilder } = services;
+  const {
+    registry,
+    pipeline,
+    mockVideoPipeline,
+    remoteVideoPipeline,
+    extractor,
+    videoExtractor,
+    groupedSceneObjectAssembler,
+    sceneBuilder,
+  } = services;
   const stageStartTimes = useRef<Map<string, number>>(new Map());
   const groupingModeRef = useRef(state.objectGroupingMode);
   groupingModeRef.current = state.objectGroupingMode;
+  const backendRef = useRef(state.reconstructionBackend);
+  backendRef.current = state.reconstructionBackend;
 
-  // Mirror pipeline lifecycle events (per-stage logs + status) into the sandbox.
-  // `dispatch` from useReducer is stable, so this effect wires listeners once.
   useEffect(() => {
     const appendLog = (level: IngestionLogLevel, message: string) => {
       dispatch({
@@ -53,80 +60,109 @@ export function useIngestion() {
       });
     };
 
-    const onStarted = () => {
-      dispatch({ type: "SET_PIPELINE_STATUS", payload: "running" });
-      dispatch({ type: "SET_PIPELINE_STAGES", payload: initialStages() });
-      stageStartTimes.current = new Map();
-      appendLog("info", "Pipeline Started");
-    };
-    const onCompleted = () => {
-      dispatch({ type: "SET_PIPELINE_STATUS", payload: "completed" });
-      dispatch({ type: "SET_PIPELINE_ERROR", payload: null });
-    };
-    const onStageStarted = (event: PipelineEvent) => {
-      const stageName = event.stage ?? "unknown";
-      stageStartTimes.current.set(stageName, event.timestamp);
-      dispatch({ type: "UPDATE_PIPELINE_STAGE", payload: { name: stageName, status: "running" } });
-      appendLog("info", `Stage started: ${stageName}`);
-    };
-    const onStageCompleted = (event: PipelineEvent) => {
-      const stageName = event.stage ?? "unknown";
-      const startTime = stageStartTimes.current.get(stageName);
-      const durationMs = startTime != null ? event.timestamp - startTime : undefined;
-      dispatch({
-        type: "UPDATE_PIPELINE_STAGE",
-        payload: { name: stageName, status: "completed", durationMs },
-      });
-      appendLog("info", `Stage completed: ${stageName}`);
-    };
-    const onStageFailed = (event: PipelineEvent) => {
-      const stageName = event.stage ?? "unknown";
-      const startTime = stageStartTimes.current.get(stageName);
-      const durationMs = startTime != null ? event.timestamp - startTime : undefined;
-      dispatch({
-        type: "UPDATE_PIPELINE_STAGE",
-        payload: { name: stageName, status: "failed", durationMs },
-      });
-      const detail = extractEventErrorMessage(event.data);
-      const detailSuffix = detail ? ` — ${detail}` : "";
-      appendLog("error", `Stage failed: ${stageName}${detailSuffix}`);
-    };
+    const subscriptions = [
+      { target: pipeline, stages: IMAGE_INGESTION_STAGES },
+      { target: mockVideoPipeline, stages: VIDEO_INGESTION_STAGES },
+      { target: remoteVideoPipeline, stages: VIDEO_INGESTION_STAGES },
+    ].map(({ target, stages }) => {
+      const onStarted = () => {
+        dispatch({ type: "SET_PIPELINE_STATUS", payload: "running" });
+        dispatch({ type: "SET_PIPELINE_STAGES", payload: buildStageList(stages) });
+        stageStartTimes.current = new Map();
+        appendLog("info", "Pipeline Started");
+      };
+      const onCompleted = () => {
+        dispatch({ type: "SET_PIPELINE_STATUS", payload: "completed" });
+        dispatch({ type: "SET_PIPELINE_ERROR", payload: null });
+      };
+      const onStageStarted = (event: PipelineEvent) => {
+        const stageName = event.stage ?? "unknown";
+        stageStartTimes.current.set(stageName, event.timestamp);
+        dispatch({
+          type: "UPDATE_PIPELINE_STAGE",
+          payload: { name: stageName, status: "running" },
+        });
+        appendLog("info", `Stage started: ${stageName}`);
+      };
+      const onStageCompleted = (event: PipelineEvent) => {
+        const stageName = event.stage ?? "unknown";
+        const startTime = stageStartTimes.current.get(stageName);
+        const durationMs = startTime != null ? event.timestamp - startTime : undefined;
+        dispatch({
+          type: "UPDATE_PIPELINE_STAGE",
+          payload: { name: stageName, status: "completed", durationMs },
+        });
+        appendLog("info", `Stage completed: ${stageName}`);
+      };
+      const onStageFailed = (event: PipelineEvent) => {
+        const stageName = event.stage ?? "unknown";
+        const startTime = stageStartTimes.current.get(stageName);
+        const durationMs = startTime != null ? event.timestamp - startTime : undefined;
+        dispatch({
+          type: "UPDATE_PIPELINE_STAGE",
+          payload: { name: stageName, status: "failed", durationMs },
+        });
+        const detail = extractEventErrorMessage(event.data);
+        const detailSuffix = detail ? ` — ${detail}` : "";
+        appendLog("error", `Stage failed: ${stageName}${detailSuffix}`);
+      };
 
-    pipeline.on("pipeline:started", onStarted);
-    pipeline.on("pipeline:completed", onCompleted);
-    pipeline.on("stage:started", onStageStarted);
-    pipeline.on("stage:completed", onStageCompleted);
-    pipeline.on("stage:failed", onStageFailed);
+      target.on("pipeline:started", onStarted);
+      target.on("pipeline:completed", onCompleted);
+      target.on("stage:started", onStageStarted);
+      target.on("stage:completed", onStageCompleted);
+      target.on("stage:failed", onStageFailed);
+
+      return () => {
+        target.off("pipeline:started", onStarted);
+        target.off("pipeline:completed", onCompleted);
+        target.off("stage:started", onStageStarted);
+        target.off("stage:completed", onStageCompleted);
+        target.off("stage:failed", onStageFailed);
+      };
+    });
 
     return () => {
-      pipeline.off("pipeline:started", onStarted);
-      pipeline.off("pipeline:completed", onCompleted);
-      pipeline.off("stage:started", onStageStarted);
-      pipeline.off("stage:completed", onStageCompleted);
-      pipeline.off("stage:failed", onStageFailed);
+      for (const unsubscribe of subscriptions) {
+        unsubscribe();
+      }
     };
-  }, [pipeline, dispatch]);
+  }, [pipeline, mockVideoPipeline, remoteVideoPipeline, dispatch]);
+
+  const resetOutputsBeforeRun = useCallback(() => {
+    dispatch({ type: "SET_PROCESSING", payload: true });
+    dispatch({ type: "SET_INGESTION_ERROR", payload: null });
+    dispatch({ type: "SET_SCENE_ANALYSIS_ASSET", payload: null });
+    dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: null });
+    dispatch({ type: "SET_SEMANTIC_ASSET", payload: null });
+    dispatch({ type: "SET_DEPTH_ASSET", payload: null });
+    dispatch({ type: "SET_DEPTH_MAP", payload: null });
+    dispatch({ type: "SET_MESH_ASSET", payload: null });
+    dispatch({ type: "SET_SPATIAL_SCENE", payload: null });
+    dispatch({ type: "SELECT_OBJECT", payload: null });
+  }, [dispatch]);
+
+  const makeLogger = useCallback(
+    () => ({
+      log: (level: IngestionLogLevel, message: string) => {
+        dispatch({
+          type: "APPEND_LOG",
+          payload: { timestamp: new Date().toISOString(), level, message },
+        });
+      },
+    }),
+    [dispatch],
+  );
 
   const ingest = useCallback(
     async (file: File) => {
-      dispatch({ type: "SET_PROCESSING", payload: true });
-      dispatch({ type: "SET_INGESTION_ERROR", payload: null });
-      dispatch({ type: "SET_SCENE_ANALYSIS_ASSET", payload: null });
-      dispatch({ type: "SET_SCENE_OBJECTS_ASSET", payload: null });
-      dispatch({ type: "SET_SEMANTIC_ASSET", payload: null });
-      dispatch({ type: "SET_DEPTH_ASSET", payload: null });
-      dispatch({ type: "SET_SPATIAL_SCENE", payload: null });
-
-      const logger = {
-        log: (level: IngestionLogLevel, message: string) => {
-          dispatch({
-            type: "APPEND_LOG",
-            payload: { timestamp: new Date().toISOString(), level, message },
-          });
-        },
-      };
-
-      const result = await ingestImage(file, { registry, pipeline, extractor, logger });
+      resetOutputsBeforeRun();
+      const result = await ingestImage(file, {
+        registry,
+        pipeline,
+        extractor,
+        logger: makeLogger(),
+      });
 
       if (result.ok) {
         const { asset, previewUrl, depth, semantic, analysis } = result.data;
@@ -161,8 +197,57 @@ export function useIngestion() {
       dispatch({ type: "SET_PROCESSING", payload: false });
       return result;
     },
-    [registry, pipeline, extractor, groupedSceneObjectAssembler, sceneBuilder, dispatch],
+    [
+      registry,
+      pipeline,
+      extractor,
+      groupedSceneObjectAssembler,
+      sceneBuilder,
+      resetOutputsBeforeRun,
+      makeLogger,
+      dispatch,
+    ],
   );
 
-  return { ingest, isProcessing: state.isProcessing };
+  const ingestVideoFile = useCallback(
+    async (file: File, backendOverride?: ReconstructionBackend) => {
+      resetOutputsBeforeRun();
+      const backend = backendOverride ?? backendRef.current;
+      const activePipeline = backend === "remote" ? remoteVideoPipeline : mockVideoPipeline;
+
+      const result = await ingestVideo(file, {
+        registry,
+        pipeline: activePipeline,
+        extractor: videoExtractor,
+        logger: makeLogger(),
+      });
+
+      if (result.ok) {
+        const { asset, previewUrl, mesh, scene } = result.data;
+        dispatch({ type: "SET_ORIGINAL_IMAGE", payload: previewUrl });
+        dispatch({ type: "SET_CURRENT_ASSET", payload: asset });
+        dispatch({ type: "SET_ASSET_ID", payload: asset.id });
+        dispatch({ type: "SET_MESH_ASSET", payload: mesh });
+        dispatch({ type: "SET_SPATIAL_SCENE", payload: scene });
+        dispatch({ type: "SET_REGISTRY_COUNT", payload: registry.size() });
+      } else {
+        dispatch({ type: "SET_INGESTION_ERROR", payload: result.error.message });
+        dispatch({ type: "SET_REGISTRY_COUNT", payload: registry.size() });
+      }
+
+      dispatch({ type: "SET_PROCESSING", payload: false });
+      return result;
+    },
+    [
+      registry,
+      mockVideoPipeline,
+      remoteVideoPipeline,
+      videoExtractor,
+      resetOutputsBeforeRun,
+      makeLogger,
+      dispatch,
+    ],
+  );
+
+  return { ingest, ingestVideoFile, isProcessing: state.isProcessing };
 }
