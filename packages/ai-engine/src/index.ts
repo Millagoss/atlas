@@ -62,8 +62,11 @@ export type {
 } from "./reconstruction.js";
 export {
   buildSampleRoomGlb,
+  buildSampleRoomSplat,
   MockRoomGlbProvider,
+  MockRoomSplatProvider,
   RemoteGlbReconstructionProvider,
   createMockReconstructionProvider,
+  createMockSplatReconstructionProvider,
   createRemoteReconstructionProvider,
 } from "./reconstruction.js";

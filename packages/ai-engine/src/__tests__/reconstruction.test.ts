@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 import { createVideoAsset } from "@atlas/shared";
 import {
   buildSampleRoomGlb,
+  buildSampleRoomSplat,
   createMockReconstructionProvider,
+  createMockSplatReconstructionProvider,
   createRemoteReconstructionProvider,
 } from "../reconstruction.js";
 
@@ -80,5 +82,57 @@ describe("Video-to-GLB reconstruction providers", () => {
     expect(mesh.vertexCount).toBe(1200);
     expect(mesh.triangleCount).toBe(2100);
     expect(mesh.processingTime).toBe(4200);
+  });
+
+  it("buildSampleRoomSplat and MockRoomSplatProvider produce valid 32-byte .splat buffers", async () => {
+    const { bytes, splatCount } = buildSampleRoomSplat();
+    expect(splatCount).toBeGreaterThan(100);
+    expect(bytes.byteLength).toBe(splatCount * 32);
+
+    const provider = createMockSplatReconstructionProvider();
+    const video = makeSampleVideo();
+    const splatMesh = await provider.reconstruct({
+      video,
+      frames: [
+        { dataUrl: "data:image/jpeg;base64,AAA", timestampSeconds: 1 },
+        { dataUrl: "data:image/jpeg;base64,BBB", timestampSeconds: 5 },
+      ],
+    });
+
+    expect(splatMesh.format).toBe("splat");
+    expect(splatMesh.model).toBe("mock-room-splat");
+    expect(splatMesh.vertexCount).toBe(splatCount);
+    expect(splatMesh.triangleCount).toBe(0);
+    expect(splatMesh.metadata["splatBytes"]).toBeInstanceOf(Uint8Array);
+  });
+
+  it("RemoteGlbReconstructionProvider supports .splat artifacts via transport", async () => {
+    const fakeSplat = new Uint8Array(64);
+    const transport = vi.fn().mockResolvedValue({
+      format: "splat",
+      splatBytes: fakeSplat,
+      model: "vggt-1b-gsplat",
+      vertexCount: 2,
+      triangleCount: 0,
+      processingTimeMs: 3100,
+    });
+
+    const provider = createRemoteReconstructionProvider({
+      name: "remote-vggt-gsplat",
+      transport,
+    });
+    const mesh = await provider.reconstruct({
+      video: makeSampleVideo(),
+      frames: [
+        { dataUrl: "data:image/jpeg;base64,AAA", timestampSeconds: 1 },
+        { dataUrl: "data:image/jpeg;base64,BBB", timestampSeconds: 4 },
+      ],
+    });
+
+    expect(mesh.format).toBe("splat");
+    expect(mesh.model).toBe("vggt-1b-gsplat");
+    expect(mesh.vertexCount).toBe(2);
+    expect(mesh.triangleCount).toBe(0);
+    expect(mesh.metadata["splatBytes"]).toEqual(fakeSplat);
   });
 });
