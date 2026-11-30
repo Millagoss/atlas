@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { PipelineEvent } from "@atlas/pipeline";
 
-import { ingestImage, ingestVideo, type IngestionLogLevel } from "../ingestion/index";
+import {
+  DEFAULT_SPLAT_VIDEO_FRAME_MAX_DIM,
+  DEFAULT_SPLAT_VIDEO_KEYFRAMES,
+  ingestImage,
+  ingestVideo,
+  type IngestionLogLevel,
+} from "../ingestion/index";
 import { useAtlasServices } from "./atlas";
-import { useSandbox, type PipelineStageInfo, type ReconstructionBackend } from "./sandbox";
+import {
+  useSandbox,
+  type PipelineStageInfo,
+  type ReconstructionBackend,
+  type ReconstructionFormat,
+} from "./sandbox";
 
 const IMAGE_INGESTION_STAGES = [
   "ingest-image",
@@ -41,6 +52,8 @@ export function useIngestion() {
     pipeline,
     mockVideoPipeline,
     remoteVideoPipeline,
+    mockSplatVideoPipeline,
+    remoteSplatVideoPipeline,
     extractor,
     videoExtractor,
     groupedSceneObjectAssembler,
@@ -51,6 +64,8 @@ export function useIngestion() {
   groupingModeRef.current = state.objectGroupingMode;
   const backendRef = useRef(state.reconstructionBackend);
   backendRef.current = state.reconstructionBackend;
+  const formatRef = useRef(state.reconstructionFormat);
+  formatRef.current = state.reconstructionFormat;
 
   useEffect(() => {
     const appendLog = (level: IngestionLogLevel, message: string) => {
@@ -64,6 +79,8 @@ export function useIngestion() {
       { target: pipeline, stages: IMAGE_INGESTION_STAGES },
       { target: mockVideoPipeline, stages: VIDEO_INGESTION_STAGES },
       { target: remoteVideoPipeline, stages: VIDEO_INGESTION_STAGES },
+      { target: mockSplatVideoPipeline, stages: VIDEO_INGESTION_STAGES },
+      { target: remoteSplatVideoPipeline, stages: VIDEO_INGESTION_STAGES },
     ].map(({ target, stages }) => {
       const onStarted = () => {
         dispatch({ type: "SET_PIPELINE_STATUS", payload: "running" });
@@ -127,7 +144,14 @@ export function useIngestion() {
         unsubscribe();
       }
     };
-  }, [pipeline, mockVideoPipeline, remoteVideoPipeline, dispatch]);
+  }, [
+    pipeline,
+    mockVideoPipeline,
+    remoteVideoPipeline,
+    mockSplatVideoPipeline,
+    remoteSplatVideoPipeline,
+    dispatch,
+  ]);
 
   const resetOutputsBeforeRun = useCallback(() => {
     dispatch({ type: "SET_PROCESSING", payload: true });
@@ -210,15 +234,35 @@ export function useIngestion() {
   );
 
   const ingestVideoFile = useCallback(
-    async (file: File, backendOverride?: ReconstructionBackend) => {
+    async (
+      file: File,
+      backendOverride?: ReconstructionBackend,
+      formatOverride?: ReconstructionFormat,
+    ) => {
       resetOutputsBeforeRun();
       const backend = backendOverride ?? backendRef.current;
-      const activePipeline = backend === "remote" ? remoteVideoPipeline : mockVideoPipeline;
+      const format = formatOverride ?? formatRef.current;
+      const activePipeline =
+        format === "splat"
+          ? backend === "remote"
+            ? remoteSplatVideoPipeline
+            : mockSplatVideoPipeline
+          : backend === "remote"
+            ? remoteVideoPipeline
+            : mockVideoPipeline;
 
       const result = await ingestVideo(file, {
         registry,
         pipeline: activePipeline,
         extractor: videoExtractor,
+        extractorOptions:
+          format === "splat"
+            ? {
+                maxFrames: DEFAULT_SPLAT_VIDEO_KEYFRAMES,
+                maxDimension: DEFAULT_SPLAT_VIDEO_FRAME_MAX_DIM,
+                jpegQuality: 0.8,
+              }
+            : undefined,
         logger: makeLogger(),
       });
 
@@ -242,6 +286,8 @@ export function useIngestion() {
       registry,
       mockVideoPipeline,
       remoteVideoPipeline,
+      mockSplatVideoPipeline,
+      remoteSplatVideoPipeline,
       videoExtractor,
       resetOutputsBeforeRun,
       makeLogger,

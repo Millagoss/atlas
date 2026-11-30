@@ -134,11 +134,33 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
     viewerRef.current?.clearMeasurement();
   };
 
-  const handleExportGLB = async () => {
+  const isSplatScene = Boolean(
+    spatialScene?.metadata["splatBytes"] ?? spatialScene?.metadata["splatUrl"],
+  );
+  const isGlbScene = Boolean(
+    spatialScene?.metadata["glbBytes"] ?? spatialScene?.metadata["glbUrl"],
+  );
+
+  const handleExportArtifact = async () => {
     const viewer = viewerRef.current;
     if (!viewer || !spatialScene || isExporting) return;
     setIsExporting(true);
     try {
+      if (isSplatScene) {
+        const rawSplatBytes = spatialScene.metadata["splatBytes"];
+        if (!(rawSplatBytes instanceof Uint8Array)) return;
+        const blob = new Blob([new Uint8Array(rawSplatBytes)], {
+          type: "application/octet-stream",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `atlas-scene-${spatialScene.id.slice(0, 8)}.splat`;
+        link.click();
+        URL.revokeObjectURL(url);
+        return;
+      }
+
       const rawGlbBytes = spatialScene.metadata["glbBytes"];
       const blob =
         rawGlbBytes instanceof Uint8Array
@@ -154,10 +176,6 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
       setIsExporting(false);
     }
   };
-
-  const isGlbScene = Boolean(
-    spatialScene?.metadata["glbBytes"] ?? spatialScene?.metadata["glbUrl"],
-  );
 
   return (
     <div
@@ -222,53 +240,63 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
       {/* 3D Visual Cues Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/40 p-2 text-xs border">
         {/* Shading / View Mode */}
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">Mode:</span>
-          <div className="inline-flex rounded-md border bg-background p-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                handleViewModeChange("textured");
-              }}
-              className={`rounded px-2 py-0.5 text-xs transition-colors ${
-                viewMode === "textured"
-                  ? "bg-primary text-primary-foreground font-medium shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Textured
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleViewModeChange("wireframe");
-              }}
-              className={`rounded px-2 py-0.5 text-xs transition-colors ${
-                viewMode === "wireframe"
-                  ? "bg-primary text-primary-foreground font-medium shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Wireframe
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleViewModeChange("normals");
-              }}
-              className={`rounded px-2 py-0.5 text-xs transition-colors ${
-                viewMode === "normals"
-                  ? "bg-primary text-primary-foreground font-medium shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Normals
-            </button>
+        {isSplatScene ? (
+          <span className="text-[11px] font-medium text-muted-foreground">
+            Renderer: <span className="text-foreground">3D Gaussian Splatting</span>
+          </span>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-muted-foreground">Mode:</span>
+            <div className="inline-flex rounded-md border bg-background p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  handleViewModeChange("textured");
+                }}
+                className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                  viewMode === "textured"
+                    ? "bg-primary text-primary-foreground font-medium shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Textured
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleViewModeChange("wireframe");
+                }}
+                className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                  viewMode === "wireframe"
+                    ? "bg-primary text-primary-foreground font-medium shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Wireframe
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleViewModeChange("normals");
+                }}
+                className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                  viewMode === "normals"
+                    ? "bg-primary text-primary-foreground font-medium shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Normals
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Depth Extrusion Multiplier (2.5D single-image scenes only) */}
-        {isGlbScene ? (
+        {isSplatScene ? (
+          <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
+            True 3D Gaussian Splat (.splat)
+          </span>
+        ) : isGlbScene ? (
           <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
             True 3D GLB Mesh
           </span>
@@ -308,14 +336,18 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
           </button>
           <button
             type="button"
-            disabled={!spatialScene}
+            disabled={!spatialScene || isSplatScene}
             onClick={handleToggleMeasurement}
             className={`rounded border px-2 py-0.5 text-xs transition-colors disabled:opacity-50 ${
               measurementMode
                 ? "bg-amber-500 text-black border-amber-500 font-medium"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
             }`}
-            title="Click two points on the 3D surface to measure 3D distance"
+            title={
+              isSplatScene
+                ? "Surface measurement is available on triangle mesh scenes"
+                : "Click two points on the 3D surface to measure 3D distance"
+            }
           >
             {measurementMode ? "Measure: ON" : "Measure"}
           </button>
@@ -323,12 +355,16 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
             type="button"
             disabled={!spatialScene || isExporting}
             onClick={() => {
-              void handleExportGLB();
+              void handleExportArtifact();
             }}
             className="rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-            title="Export 3D scene as binary GLTF (.glb)"
+            title={
+              isSplatScene
+                ? "Export 3D Gaussian Splat (.splat)"
+                : "Export 3D scene as binary GLTF (.glb)"
+            }
           >
-            {isExporting ? "Exporting..." : "Export GLB"}
+            {isExporting ? "Exporting..." : isSplatScene ? "Export SPLAT" : "Export GLB"}
           </button>
         </div>
       </div>

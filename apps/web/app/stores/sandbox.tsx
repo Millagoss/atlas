@@ -3,6 +3,7 @@ import type {
   AnyAsset,
   DepthAsset,
   MeshAsset,
+  MeshFormat,
   SceneAnalysisAsset,
   SceneObjectCategory,
   SceneObjectCollectionAsset,
@@ -24,8 +25,11 @@ export interface LogEntry {
 /** Scene object assembly mode: 1:1 region mapping or multi-region grouping. */
 export type ObjectGroupingMode = "individual" | "grouped";
 
-/** 3D reconstruction backend for video-to-GLB scans. */
+/** 3D reconstruction backend for video scans. */
 export type ReconstructionBackend = "mock" | "remote";
+
+/** 3D reconstruction output format. */
+export type ReconstructionFormat = MeshFormat;
 
 /** Lifecycle status of the most recent pipeline execution. */
 export type PipelineStatus = "idle" | "running" | "completed" | "failed";
@@ -55,8 +59,10 @@ export interface SandboxState {
   sceneObjectsAsset: SceneObjectCollectionAsset | null;
   /** The reconstructed 3D MeshAsset produced from video input, if any. */
   meshAsset: MeshAsset | null;
-  /** Selected backend for video-to-GLB reconstruction. */
+  /** Selected backend for video 3D reconstruction. */
   reconstructionBackend: ReconstructionBackend;
+  /** Selected container format for video 3D reconstruction (`"splat"` or `"glb"`). */
+  reconstructionFormat: ReconstructionFormat;
   /** The SpatialScene produced by the build-spatial-scene pipeline stage. */
   spatialScene: SpatialScene | null;
   runtimeScene: unknown;
@@ -104,6 +110,7 @@ export type SandboxAction =
   | { type: "SET_SCENE_OBJECTS_ASSET"; payload: SceneObjectCollectionAsset | null }
   | { type: "SET_MESH_ASSET"; payload: MeshAsset | null }
   | { type: "SET_RECONSTRUCTION_BACKEND"; payload: ReconstructionBackend }
+  | { type: "SET_RECONSTRUCTION_FORMAT"; payload: ReconstructionFormat }
   | { type: "SET_SPATIAL_SCENE"; payload: SpatialScene | null }
   | { type: "SET_RUNTIME_SCENE"; payload: unknown }
   | { type: "APPEND_LOG"; payload: LogEntry }
@@ -139,6 +146,7 @@ export const initialState: SandboxState = {
   sceneObjectsAsset: null,
   meshAsset: null,
   reconstructionBackend: "mock",
+  reconstructionFormat: "splat",
   spatialScene: null,
   runtimeScene: null,
   logs: [],
@@ -179,6 +187,8 @@ export function sandboxReducer(state: SandboxState, action: SandboxAction): Sand
       return { ...state, meshAsset: action.payload };
     case "SET_RECONSTRUCTION_BACKEND":
       return { ...state, reconstructionBackend: action.payload };
+    case "SET_RECONSTRUCTION_FORMAT":
+      return { ...state, reconstructionFormat: action.payload };
     case "SET_SPATIAL_SCENE":
       return { ...state, spatialScene: action.payload };
     case "SET_RUNTIME_SCENE":
