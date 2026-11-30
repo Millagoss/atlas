@@ -19,6 +19,8 @@ export type {
   ViewMode,
 } from "./viewer.js";
 export { exportSceneGroupToGLB } from "./export.js";
+export { extractGlbSource, loadGlbModel, resolveGlbViewModeMaterial } from "./glb.js";
+export type { GlbSource } from "./glb.js";
 export {
   DEFAULT_LIGHTING_CONFIG,
   configureRenderer,

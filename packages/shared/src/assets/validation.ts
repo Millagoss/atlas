@@ -11,6 +11,7 @@ import type {
   AssetType,
   Dimensions,
   ImageAsset,
+  MeshAsset,
   ProcessedImageAsset,
   DepthAsset,
   SemanticAsset,
@@ -27,15 +28,18 @@ import type {
   SpatialScene,
   SpatialSceneNode,
   SpatialSceneNodeKind,
+  VideoAsset,
 } from "./types.js";
 
 const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
   "image",
   "processed-image",
+  "video",
   "depth",
   "semantic",
   "scene-analysis",
   "scene-objects",
+  "mesh",
   "spatial-scene",
 ]);
 
@@ -45,6 +49,7 @@ const KNOWN_SCENE_OBJECT_CATEGORIES: ReadonlySet<SceneObjectCategory> = new Set(
   "vegetation",
   "water",
   "infrastructure",
+  "furniture",
   "sky",
   "unknown",
 ]);
@@ -477,6 +482,49 @@ function validateSceneObjects(asset: RecordLike): string | null {
   return null;
 }
 
+function validateVideo(asset: RecordLike): string | null {
+  const dimError = validateDimensioned(asset);
+  if (dimError !== null) return dimError;
+  const duration = asset["durationSeconds"];
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+    return "asset.durationSeconds must be a positive number";
+  }
+  const frameCount = asset["frameCount"];
+  if (typeof frameCount !== "number" || !Number.isInteger(frameCount) || frameCount <= 0) {
+    return "asset.frameCount must be a positive integer";
+  }
+  return null;
+}
+
+function validateMesh(asset: RecordLike): string | null {
+  const baseError = validateBase(asset);
+  if (baseError !== null) return baseError;
+  if (asset["format"] !== "glb") {
+    return 'asset.format must be "glb"';
+  }
+  for (const key of ["sourceAssetId", "model"] as const) {
+    const val = asset[key];
+    if (typeof val !== "string" || val.length === 0) {
+      return `asset.${key} must be a non-empty string`;
+    }
+  }
+  for (const key of ["vertexCount", "triangleCount"] as const) {
+    const val = asset[key];
+    if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
+      return `asset.${key} must be a non-negative integer`;
+    }
+  }
+  const processingTime = asset["processingTime"];
+  if (
+    typeof processingTime !== "number" ||
+    !Number.isFinite(processingTime) ||
+    processingTime < 0
+  ) {
+    return "asset.processingTime must be a non-negative number";
+  }
+  return null;
+}
+
 /**
  * Validate an arbitrary value as an Atlas {@link Asset}.
  *
@@ -512,6 +560,18 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
     const error = validateDimensioned(input);
     return error === null
       ? { ok: true, data: freezeAssumed(input) as unknown as ProcessedImageAsset }
+      : fail(error);
+  }
+  if (type === "video") {
+    const error = validateVideo(input);
+    return error === null
+      ? { ok: true, data: freezeAssumed(input) as unknown as VideoAsset }
+      : fail(error);
+  }
+  if (type === "mesh") {
+    const error = validateMesh(input);
+    return error === null
+      ? { ok: true, data: freezeAssumed(input) as unknown as MeshAsset }
       : fail(error);
   }
   if (type === "depth") {
