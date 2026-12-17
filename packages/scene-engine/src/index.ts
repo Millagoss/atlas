@@ -60,3 +60,5 @@ export {
   findObjectsAtPoint,
   findNearestObject,
 } from "./queries.js";
+export { assembleVideoObjects } from "./video-objects.js";
+export type { VideoInstance, VideoMask } from "./video-objects.js";
