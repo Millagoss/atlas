@@ -4,6 +4,8 @@
 
 ## Observations
 
+Of the 50 sampled links, 43 came from one view. To check the rest of the camera path, the replay also projected the same 22 left and 28 right cushion landmarks into **each of six intermediate views**. All 300 projections landed inside the matching rectangles. These are repeated observations of 50 points. They do not measure object detection accuracy.
+
 | Test                                                              | Result                                                                                                                                                                           |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Alignment on features excluded from camera fitting                | 509 tracked points × 6 intermediate frames. Median error 0.52 pixels, 90th percentile 1.79 pixels on a 1920 × 1080 analysis grid.                                                |
@@ -34,7 +36,7 @@ The last two arguments specify neighborhood radius in normalized scene units and
 
 For a human-mask baseline, use `--masks <directory>` instead of `--model`. Supply eight grayscale PNGs named `0.png` through `7.png`, matching the saved JPEG dimensions. Use zero for background and the same nonzero class ID for all instances of a class. Membership must be inferred across views.
 
-For a geometry-only check, run `python "$worker/alignment_replay.py" $run --audit $boxes`. Supply a JSON array of eight arrays, each containing the same ordered list of visible object rectangles `[x0,y0,x1,y1]` in analysis coordinates. Mark them independently from image content. The audit selects first-view interior points, skips the two triangulation views and scores the first available intermediate link per point. Review `audit.json`. At least 50 checks and 90% matches are required. Use disjoint boxes.
+For a geometry-only check, run `python "$worker/alignment_replay.py" $run --audit $boxes`. Supply a JSON array of eight arrays, each containing the same ordered list of visible object rectangles `[x0,y0,x1,y1]` in analysis coordinates. Mark them independently from image content. The audit selects first-view interior points, skips the two triangulation views and scores the first available intermediate link per point. Review `audit.json`. At least 50 checks and 90% matches are required for the link sample and 90% for each intermediate camera. Use disjoint boxes around static surfaces visible in every frame.
 
 ## What remains to prove
 

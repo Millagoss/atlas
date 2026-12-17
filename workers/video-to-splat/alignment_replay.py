@@ -129,6 +129,39 @@ def record(args):
     print({k:v for k,v in replay.items() if k not in ("intrinsics","poses")})
 
 
+def audit_views(world, meta, boxes, links):
+    """Score the same static landmarks in every intermediate camera, even without a stored link."""
+    poses = np.asarray(meta["poses"])[:, :3]
+    cameras = np.asarray(meta["intrinsics"]) @ poses
+    projected = np.c_[world, np.ones(len(world))] @ cameras.transpose(0, 2, 1)
+    in_front = projected[:, :, 2] > .01
+    xy = projected[:, :, :2] / np.where(in_front, projected[:, :, 2], 1)[:, :, None]
+    xy *= np.divide(meta["analysisSize"], meta["training_size"])
+    anchor = xy[0]
+    checks = []
+    for target, box in enumerate(boxes[0]):
+        inside = ((anchor > box[:2]+3) & (anchor < box[2:]-3)).all(axis=1)
+        for row in np.flatnonzero(inside & in_front[0]):
+            for word in links[row]:
+                view = int(word & 31)
+                if word == 0 or view in (0, len(boxes)-1):
+                    continue
+                if view >= len(boxes):
+                    raise ValueError("Link refers to unknown view")
+                pixel = np.array([(word >> 5) & 1023, (word >> 15) & 1023]) + .5
+                source = pixel * np.divide(meta["analysisSize"], meta["dimensions"])
+                region = boxes[view, target]
+                hit = bool(((source >= region[:2]) & (source < region[2:])).all())
+                expected = boxes[1:-1, target]
+                coords = xy[1:-1, row]
+                hits = ((coords >= expected[:, :2]) & (coords < expected[:, 2:])).all(axis=1)
+                checks.append(dict(row=int(row), target=target, view=view, xy=source.tolist(),
+                                   hit=hit, projected=coords.tolist(),
+                                   matches=(hits & in_front[1:-1, row]).tolist()))
+                break  # First eligible link, no searching for a positive match.
+    return checks
+
+
 def audit(root, annotations):
     """Check links against independent rectangles with a fixed object order across views."""
     meta = json.loads((root/"manifest.json").read_text())
@@ -143,29 +176,16 @@ def audit(root, annotations):
         raise ValueError("Replay checksum mismatch")
     xyz = np.frombuffer(data, "<f4").reshape(-1, 8)[:, :3]
     world = (xyz/meta["scale"] + meta["center"]) * [1, -1, -1]
-    pose = np.array(meta["poses"][0])[:3]
-    projected = np.c_[world, np.ones(len(world))] @ (meta["intrinsics"][0] @ pose).T
-    anchor = projected[:, :2] / projected[:, 2:]
-    anchor *= np.divide(meta["analysisSize"], meta["training_size"])
-    checks = []
-    for target, box in enumerate(boxes[0]):
-        inside = ((anchor > box[:2]+3) & (anchor < box[2:]-3)).all(axis=1)
-        for row in np.flatnonzero(inside & (projected[:, 2] > 0)):
-            for word in links[row]:
-                view = int(word & 31)
-                if word == 0 or view in (0, len(boxes)-1):
-                    continue
-                pixel = np.array([(word >> 5) & 1023, (word >> 15) & 1023]) + .5
-                xy = pixel * np.divide(meta["analysisSize"], meta["dimensions"])
-                region = boxes[view, target]
-                hit = bool(((xy >= region[:2]) & (xy < region[2:])).all())
-                checks.append(dict(row=int(row), target=target, view=view, xy=xy.tolist(), hit=hit))
-                break  # First eligible link, no searching for a positive match.
+    checks = audit_views(world, meta, boxes, links)
     (root/"audit.json").write_text(json.dumps(checks), encoding="utf8")
     passed = sum(c["hit"] for c in checks)
     print(f"{passed}/{len(checks)} links landed in the matching region")
     if len(checks) < 50 or passed < .9 * len(checks):
         raise SystemExit("Alignment check requires at least 50 samples with 90% agreement")
+    per_view = np.sum([c["matches"] for c in checks], axis=0)
+    print(f"Correct reprojections per intermediate view out of {len(checks)}: {per_view.tolist()}")
+    if np.any(per_view < .9 * len(checks)):
+        raise SystemExit("An intermediate view fell below 90% region agreement")
 
 
 def label(args):

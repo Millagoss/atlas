@@ -1,6 +1,7 @@
 # RFC-101 · Object-level intelligence for video reconstruction
 
-**Proposed implementation plan · 17 December 2026**  
+**Proposed implementation plan · 17 December 2026**
+
 Atlas Studio and Sandbox · Gaussian splats and GLB meshes
 
 Based on the local `codex/akash-video-worker` branch at `cb6d635` and the in-progress frame sampling, quality profile and pose refinement changes. Recheck those interfaces against the implementation branch before coding.
