@@ -121,6 +121,8 @@ def _serialize_splat_bytes(
     quats_wxyz_cv: Any,
     rgba_u8: Any,
     max_splats: int = 240_000,
+    *,
+    replay: dict[str, Any] | None = None,
 ) -> tuple[bytes, int]:
     """Rotate OpenCV Y-down Gaussians to Three.js Y-up (`Rx(180)`), normalize, and pack 32B `.splat`."""
     import numpy as np
@@ -151,6 +153,8 @@ def _serialize_splat_bytes(
     extent = float(np.max(hi - lo))
     scale_factor = (2.5 / extent) if extent > 1e-5 else 1.0
 
+    if replay is not None:
+        replay.update(center=center.tolist(), scale=scale_factor)
     means = ((means - center) * scale_factor).astype(np.float32)
     scales = np.clip(scales_cv * scale_factor, 1e-5, 0.45).astype(np.float32)
     quats_u8 = np.clip(np.round(quats * 128.0 + 128.0), 0, 255).astype(np.uint8)
@@ -222,6 +226,8 @@ class SplatReconstructionWorker:
         num_steps: int,
         conf_percentile: float,
         max_splats: int,
+        *,
+        replay: dict[str, Any] | None = None,
     ) -> tuple[bytes, int]:
         import numpy as np
         import torch
@@ -439,4 +445,13 @@ class SplatReconstructionWorker:
                 axis=-1,
             )
 
-        return _serialize_splat_bytes(means_np, scales_np, quats_np, rgba_u8, max_splats)
+        # Opt-in local replay only. No camera buffers or images in HTTP responses.
+        if replay is not None:
+            replay.update(
+                poses=viewmats.detach().cpu().tolist(),
+                intrinsics=ks.detach().cpu().tolist(),
+                training_size=[w_train, h_train],
+            )
+        return _serialize_splat_bytes(
+            means_np, scales_np, quats_np, rgba_u8, max_splats, replay=replay
+        )
