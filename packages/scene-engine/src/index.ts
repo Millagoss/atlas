@@ -62,4 +62,5 @@ export {
 } from "./queries.js";
 export { assembleVideoObjects, queryVideoObjects, nearestVideoObject } from "./video-objects.js";
 export { openSparseReplay, MAX_REPLAY_BYTES } from "./replay.js";
+export { encodeSparseMembership, readSparseMembership } from "./membership.js";
 export type { VideoInstance, VideoMask } from "./video-objects.js";
