@@ -21,6 +21,8 @@ import {
   type Texture,
 } from "three";
 import type { SpatialScene, SpatialSceneNode } from "@atlas/shared";
+import { SPARSE_REPLAY } from "@atlas/shared";
+import { buildSparseCloud, pickSparsePoint } from "./sparse.js";
 import {
   CameraControls,
   type CameraPreset,
@@ -156,6 +158,7 @@ export class Viewer {
   private isSplatScene = false;
   private splatViewerHandle: SplatViewerHandle | null = null;
   private splatBounds: SplatBounds | null = null;
+  private sparseCloud: ReturnType<typeof buildSparseCloud>["cloud"] | null = null;
   private splatSettlingFrames = 0;
 
   private readonly onNavigation: NavigationCallback = () => {
@@ -249,10 +252,25 @@ export class Viewer {
     return this.isGlbScene || this.isSplatScene;
   }
 
+  clearScene(): void {
+    this.currentSpatialScene = null;
+    this.selectedObjectId = null;
+    this.clearSceneGroup();
+    this.releaseTexture();
+    this.isGlbScene = false;
+    this.isSplatScene = false;
+    this.requestRender();
+  }
+
   private setScene(spatialScene: SpatialScene, textureUrl?: string): void {
     this.currentSpatialScene = spatialScene;
     this.isGlbScene = extractGlbSource(spatialScene.metadata) !== null;
-    this.isSplatScene = extractSplatSource(spatialScene.metadata) !== null;
+    const sparse = spatialScene[SPARSE_REPLAY] !== undefined;
+    if (this.camera && (sparse || this.camera.near === 0.001)) {
+      this.camera.near = sparse ? 0.001 : 0.1;
+      this.camera.updateProjectionMatrix();
+    }
+    this.isSplatScene = sparse || extractSplatSource(spatialScene.metadata) !== null;
     const reconstructed = this.isReconstructedScene();
     if (this.ambientLight) {
       this.ambientLight.intensity = reconstructed ? 1.85 : this.lightingConfig.ambientIntensity;
@@ -533,9 +551,11 @@ export class Viewer {
     if (!bounds) return false;
 
     this.selectObject(objectId);
+    const scale = this.isReconstructedScene() ? 1 : this.depthScale;
     this.controls.focusBounds(
-      { x: bounds.xMin, y: bounds.yMin, z: bounds.zMin * this.depthScale },
-      { x: bounds.xMax, y: bounds.yMax, z: bounds.zMax * this.depthScale },
+      { x: bounds.xMin, y: bounds.yMin, z: bounds.zMin * scale },
+      { x: bounds.xMax, y: bounds.yMax, z: bounds.zMax * scale },
+      this.sparseCloud !== null,
     );
     this.requestRender();
     return true;
@@ -627,6 +647,21 @@ export class Viewer {
 
   pickObjectAtNdc(ndcX: number, ndcY: number): SpatialSceneNode | null {
     if (!this.currentSpatialScene) return null;
+    if (this.isReconstructedScene()) {
+      const scene = this.currentSpatialScene;
+      if (!this.sparseCloud || !this.camera) return null;
+      const i = pickSparsePoint(
+        this.sparseCloud,
+        this.camera,
+        ndcX,
+        ndcY,
+        this.canvas.clientWidth,
+        this.canvas.clientHeight,
+      );
+      const ordinal = i === null ? 0 : scene[SPARSE_REPLAY]?.membership[i];
+      const obj = ordinal ? scene.videoObjects?.objects[ordinal - 1] : null;
+      return obj ? findSceneObjectById(scene, obj.id) : null;
+    }
     const hit = this.raycastFirstMeshAtNdc(ndcX, ndcY);
     if (!hit) return null;
 
@@ -669,6 +704,10 @@ export class Viewer {
     zMin: number;
     zMax: number;
   } | null {
+    if (node.bounds3D) {
+      const { min, max } = node.bounds3D;
+      return { xMin: min.x, xMax: max.x, yMin: min.y, yMax: max.y, zMin: min.z, zMax: max.z };
+    }
     if (!this.currentSpatialScene || !node.bounds) return null;
 
     const { width, height } = this.currentSpatialScene.dimensions;
@@ -988,7 +1027,7 @@ export class Viewer {
 
   private frameScene(): void {
     if (this.controls && this.sceneGroup) {
-      this.controls.resetForScene(this.sceneGroup, this.splatBounds);
+      this.controls.resetForScene(this.sceneGroup, this.splatBounds, this.sparseCloud !== null);
       this.requestRender();
     }
   }
@@ -999,6 +1038,7 @@ export class Viewer {
     this.measureStart = null;
     this.measureResult = null;
     this.splatBounds = null;
+    this.sparseCloud = null;
     this.splatSettlingFrames = 0;
     if (this.splatViewerHandle) {
       const handle = this.splatViewerHandle;
@@ -1109,7 +1149,13 @@ export class Viewer {
     } else if (node.name === "reconstructed-glb") {
       void this.attachGlbToGroup(group, spatialScene);
     } else if (node.name === "reconstructed-splat") {
-      void this.attachSplatToGroup(group, spatialScene);
+      const replay = spatialScene[SPARSE_REPLAY];
+      if (replay) {
+        const { cloud, bounds } = buildSparseCloud(replay);
+        this.sparseCloud = cloud;
+        this.splatBounds = bounds;
+        group.add(cloud);
+      } else void this.attachSplatToGroup(group, spatialScene);
     } else if (
       node.kind === "category" ||
       node.kind === "object" ||

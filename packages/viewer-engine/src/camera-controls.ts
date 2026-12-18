@@ -237,6 +237,7 @@ export class CameraControls {
   resetForScene(
     object: Object3D,
     boundsOverride?: { readonly min: Vec3; readonly max: Vec3 } | null,
+    sparse = false,
   ): void {
     if (this.disposed) return;
 
@@ -266,6 +267,13 @@ export class CameraControls {
       const viewportAspect =
         this.domElement.clientWidth / Math.max(this.domElement.clientHeight, 1);
       framing = computeFramingParams(min, max, this.camera.fov, viewportAspect);
+      if (sparse)
+        framing = {
+          ...framing,
+          theta: 0,
+          phi: Math.PI / 2,
+          distance: this.sparseDistance(framing, viewportAspect),
+        };
     }
 
     this.lastFraming = framing;
@@ -298,7 +306,7 @@ export class CameraControls {
    * Smoothly frame the camera onto an arbitrary 3D bounding box without
    * overwriting `lastFraming` (so `resetCamera()` still restores the full scene).
    */
-  focusBounds(min: Vec3, max: Vec3): void {
+  focusBounds(min: Vec3, max: Vec3, sparse = false): void {
     if (this.disposed) return;
 
     this.interruptTransition();
@@ -314,7 +322,7 @@ export class CameraControls {
     );
 
     const clampedDistance = MathUtils.clamp(
-      framing.distance,
+      sparse ? this.sparseDistance(framing, viewportAspect) : framing.distance,
       this.getEffectiveMinDistance(),
       this.getEffectiveMaxDistance(),
     );
@@ -324,6 +332,17 @@ export class CameraControls {
     });
 
     console.log("[Atlas Viewer] Camera Focused on Bounds");
+  }
+
+  private sparseDistance(framing: FramingParams, aspect: number): number {
+    // Sparse reconstructions are normalized and can be much smaller than the image-scene minimum.
+    const halfFov = Math.atan(
+      Math.tan((this.camera.fov * Math.PI) / 360) * Math.min(1, Math.max(aspect, 0.01)),
+    );
+    return Math.max(
+      ORBIT_LIMITS.minDistance,
+      (1.15 * computeBoundingRadius(framing.size)) / Math.sin(halfFov),
+    );
   }
 
   setPreset(preset: CameraPreset): void {
@@ -408,7 +427,7 @@ export class CameraControls {
     const radius = computeBoundingRadius(framing.size);
     this.sceneAdaptiveLimits = {
       minDistance: Math.max(ORBIT_LIMITS.minDistance, radius * 0.3),
-      maxDistance: Math.min(ORBIT_LIMITS.maxDistance, radius * 10),
+      maxDistance: Math.min(ORBIT_LIMITS.maxDistance, Math.max(framing.distance, radius * 10)),
     };
   }
 

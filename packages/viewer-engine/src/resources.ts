@@ -1,4 +1,11 @@
-import { type BufferGeometry, type Object3D, type Texture, Mesh, LineSegments } from "three";
+import {
+  type BufferGeometry,
+  type Object3D,
+  type Texture,
+  Mesh,
+  LineSegments,
+  type Points,
+} from "three";
 
 const LOG_PREFIX = "[Atlas Viewer]";
 
@@ -171,9 +178,9 @@ export function countSceneResources(root: Object3D | null): SceneResourceCounts 
   }
 
   root.traverse((obj) => {
-    if (obj instanceof Mesh || obj instanceof LineSegments) {
+    if (isGeometryNode(obj)) {
       if (obj instanceof Mesh) activeMeshes++;
-      const geo = obj.geometry as BufferGeometry;
+      const geo = obj.geometry;
       if (!seenGeometries.has(geo)) {
         seenGeometries.add(geo);
         geometryCount++;
@@ -192,9 +199,11 @@ export function countSceneResources(root: Object3D | null): SceneResourceCounts 
   return { geometryCount, textureCount, activeMeshes };
 }
 
-function isGeometryNode(obj: Object3D): obj is Mesh | LineSegments {
+function isGeometryNode(obj: Object3D): obj is Mesh | LineSegments | Points {
   return (
-    (obj instanceof Mesh || obj instanceof LineSegments) && "geometry" in obj && "material" in obj
+    (obj instanceof Mesh || obj instanceof LineSegments || obj.type === "Points") &&
+    "geometry" in obj &&
+    "material" in obj
   );
 }
 
