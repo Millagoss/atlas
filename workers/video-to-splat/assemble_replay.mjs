@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assembleVideoObjects } from "../../packages/scene-engine/src/video-objects.ts";
 
-const [, , root, radius, minimum] = process.argv;
+const [root, radius, minimum] = process.argv.slice(2).filter((arg) => arg !== "--studio");
 if (!root || !radius)
   throw new Error("Expected replay directory and neighbor radius in scene units");
 const read = (name) => readFileSync(join(root, name));
@@ -55,6 +55,7 @@ const { objects, membership } = assembleVideoObjects(
   sha256,
   Number(minimum ?? 3),
 );
+const processingTime = Math.round(performance.now() - start);
 const output = Buffer.alloc(2 * count);
 membership.forEach((id, i) => output.writeUInt16LE(id, 2 * i));
 writeFileSync(join(root, "membership.bin"), output);
@@ -65,16 +66,25 @@ writeFileSync(join(root, "assembly.sha256"), digest.update(output).update(json).
 if (process.argv.includes("--studio")) {
   if (mode !== "sparse" || objects.some((obj) => obj.label !== 19))
     throw new Error("Studio v1 requires sparse geometry and chair-only evidence");
-  const meta = Buffer.from(JSON.stringify({
-    width, height, frames, sha256, count,
-    processingTime: Math.round(performance.now() - start),
-    objects:objects.map(({id,count,views,agreement})=>({id,count,views,agreement}))
-  }));
+  const meta = Buffer.from(
+    JSON.stringify({
+      width,
+      height,
+      frames,
+      sha256,
+      count,
+      processingTime,
+      objects: objects.map(({ id, count, views, agreement }) => ({ id, count, views, agreement })),
+    }),
+  );
   const header = Buffer.alloc(12);
   header.write("ATLASS01");
-  header.writeUInt32LE(meta.length,8);
-  const body = Buffer.concat([header,meta,geometry,output]);
-  writeFileSync(join(root,"scene.atlas"),Buffer.concat([body,createHash("sha256").update(body).digest()]));
+  header.writeUInt32LE(meta.length, 8);
+  const body = Buffer.concat([header, meta, geometry, output]);
+  writeFileSync(
+    join(root, "scene.atlas"),
+    Buffer.concat([body, createHash("sha256").update(body).digest()]),
+  );
 }
 console.log(
   objects.map(({ id, label, count, views, agreement }) => ({

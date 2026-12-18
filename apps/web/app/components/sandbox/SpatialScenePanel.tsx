@@ -50,37 +50,62 @@ export function SpatialScenePanel() {
                 {displayValue(spatialScene.metadata["nodeCount"])}
               </span>
             </div>
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Source Image</span>
-              <span className="font-mono truncate max-w-32 text-foreground">
-                {displayValue(spatialScene.metadata["sourceImageId"])}
-              </span>
-            </div>
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Source Depth</span>
-              <span className="font-mono truncate max-w-32 text-foreground">
-                {displayValue(spatialScene.metadata["sourceDepthId"])}
-              </span>
-            </div>
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Depth Provider</span>
-              <span className="font-mono text-foreground">
-                {displayValue(spatialScene.metadata["depthProvider"])}
-              </span>
-            </div>
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Depth Range</span>
-              <span className="font-mono text-foreground">
-                {displayValue(spatialScene.metadata["depthMinDepth"])}–
-                {displayValue(spatialScene.metadata["depthMaxDepth"])}
-              </span>
-            </div>
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted-foreground">Processing Time</span>
-              <span className="font-mono text-foreground">
-                {displayValue(spatialScene.metadata["processingTimeMs"])}ms
-              </span>
-            </div>
+            {spatialScene.videoObjects && state.meshAsset ? (
+              <div className="space-y-1 text-xs">
+                <p>Local CPU replay · {spatialScene.videoObjects.frames.length} analyzed views</p>
+                <p>
+                  {spatialScene.videoObjects.objects.length} objects ·{" "}
+                  {state.meshAsset.vertexCount.toLocaleString()} points
+                </p>
+                <p>
+                  {(
+                    100 *
+                    (1 -
+                      spatialScene.videoObjects.objects.reduce(
+                        (sum, obj) => sum + obj.memberCount,
+                        0,
+                      ) /
+                        state.meshAsset.vertexCount)
+                  ).toFixed(1)}
+                  % unassigned
+                </p>
+                <p>Object assembly · {spatialScene.videoObjects.processingTime} ms</p>
+              </div>
+            ) : (
+              <>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Source Image</span>
+                  <span className="font-mono truncate max-w-32 text-foreground">
+                    {displayValue(spatialScene.metadata["sourceImageId"])}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Source Depth</span>
+                  <span className="font-mono truncate max-w-32 text-foreground">
+                    {displayValue(spatialScene.metadata["sourceDepthId"])}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Depth Provider</span>
+                  <span className="font-mono text-foreground">
+                    {displayValue(spatialScene.metadata["depthProvider"])}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Depth Range</span>
+                  <span className="font-mono text-foreground">
+                    {displayValue(spatialScene.metadata["depthMinDepth"])}–
+                    {displayValue(spatialScene.metadata["depthMaxDepth"])}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">Processing Time</span>
+                  <span className="font-mono text-foreground">
+                    {displayValue(spatialScene.metadata["processingTimeMs"])}ms
+                  </span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between gap-3 text-xs">
               <span className="text-muted-foreground">Scene Root</span>
               <span className="font-mono text-foreground">{spatialScene.root.name}</span>

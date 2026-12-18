@@ -56,11 +56,28 @@ For a human-mask baseline, use `--masks <directory>` instead of `--model`. Suppl
 
 For a geometry-only check, run `python "$worker/alignment_replay.py" $run --audit $boxes`. Supply a JSON array of eight arrays, each containing the same ordered list of visible object rectangles `[x0,y0,x1,y1]` in analysis coordinates. Mark them independently from image content. The audit selects first-view interior points, skips the two triangulation views and scores the first available intermediate link per point. Review `audit.json`. At least 50 checks and 90% matches are required for the link sample and 90% for each intermediate camera. Use disjoint boxes around static surfaces visible in every frame.
 
+## Inspect a local sparse reconstruction
+
+After recording and labeling a sparse chair replay, package it for Studio. Run from the repository root using Node 24.
+
+```powershell
+node "$worker/assemble_replay.mjs" $run 0.045 12 --studio
+pnpm --filter @atlas/web dev
+```
+
+In [Studio](http://localhost:3009/studio), choose **Open replay** and select `scene.atlas` from the run directory. Open a trusted local file using localhost or HTTPS for browser hashing. Each colored point belongs to one chair. Click a point or choose a chair in the Outliner. Focus frames its observed extent. Reset restores the initial framing. The Inspector reports source frame numbers because the existing recordings lack timestamps. XYZ values use normalized scene units. Sparse observations cannot establish a chair's physical dimensions.
+
+The reader checks the package digest, geometry hash, frame references and membership against the stable IDs, then computes bounds and centroids from the assigned points. It accepts opaque, isotropic sparse tracks with chair evidence only. Limits are 10 MiB per file, 1 MiB of metadata and 250,000 points. The checks detect accidental mismatches and do not authenticate the author.
+
+The package includes colored geometry, per-point assignments, frame numbers and object summaries. Keep it private like the original recording. JSON export omits binary data. Raw SPLAT export contains geometry without assignments. Neither export replaces the replay. Opening a replay does not submit a worker job.
+
+To exercise selection, filtering, JSON export, invalid file recovery, navigation and reset with an existing two-chair run, set `$env:ATLAS_TEST_REPLAY = (Resolve-Path "$run/scene.atlas").Path` and run `pnpm exec playwright test e2e/replay.spec.ts`. Keep local test artifacts out of version control.
+
 ## What remains to prove
 
 - The sparse mode estimates camera motion using an approximate focal length. End frames triangulate each point. The manual recording excludes the chosen region from camera fitting. Automatic recording holds out tracks across the whole frame. Intermediate observations still contribute to track consistency filtering.
 - On a CUDA host with the existing splat worker dependencies, run the recording command with `--mode standard` in a fresh directory. This runs the worker's reconstruction function with eight frames, 400 steps and a 64,000-splat limit. Replay identical annotations, verify occlusion and compare the model runs. Only the local recorder requests camera metadata.
-- The visibility approximation uses bounded circular footprints. Thin or translucent surfaces and closely spaced depths need review against rendered views. The browser and provider response integration remain separate work.
+- The visibility approximation uses bounded circular footprints. Thin or translucent surfaces and closely spaced depths need review against rendered views. Studio picks the opaque point sprites used for sparse replays. Production splat picking, GLB membership and live provider responses remain separate work.
 - Run `python -m unittest discover -s workers/video-to-splat -p test_alignment_replay.py`, `python -m unittest discover -s workers/video-to-splat -p test_correspondence.py` and `pnpm --filter @atlas/scene-engine exec vitest run src/__tests__/video-objects.test.ts` for the synthetic checks.
 
 [Implementation plan](../rfcs/RFC-101-video-scene-objects.md)
