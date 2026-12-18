@@ -343,6 +343,8 @@ export interface VideoObjectCollectionAsset extends Asset {
   readonly coordinateSpace: "scene";
   readonly status: "ready" | "partial" | "empty";
   readonly frames: readonly number[];
+  /** Presentation times in frames order. Older replays only carry frame numbers. */
+  readonly timestampsMs?: readonly number[];
   readonly objects: readonly VideoSceneObject[];
   readonly processingTime: number;
 }

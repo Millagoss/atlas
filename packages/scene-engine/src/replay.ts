@@ -6,7 +6,8 @@ import {
   type VideoSceneObject,
   type SpatialSceneNode,
 } from "@atlas/shared";
-import { videoObjectId } from "./video-objects.js";
+import { isRoomSurface, roomLabels, videoObjectId } from "./video-objects.js";
+import { categorizeSemanticLabel } from "./objects.js";
 
 export const MAX_REPLAY_BYTES = 10 * 1024 * 1024;
 const axes = ["x", "y", "z"] as const;
@@ -29,12 +30,14 @@ async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 }
 
-/** ATLASS01 packages contain opaque sparse tracks only. Neither URLs nor camera poses are consumed. */
+/** Only opaque sparse tracks. V1 carries chairs, v2 preserves fine labels and model provenance. */
 export async function openSparseReplay(buffer: ArrayBuffer) {
   check(buffer.byteLength >= 44 && buffer.byteLength <= MAX_REPLAY_BYTES);
   const bytes = new Uint8Array(buffer.slice(0));
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  check(decoder.decode(bytes.subarray(0, 8)) === "ATLASS01");
+  const magic = decoder.decode(bytes.subarray(0, 8));
+  const room = magic === "ATLASS02";
+  check(room || magic === "ATLASS01");
   const data = new DataView(bytes.buffer);
   const start = 12 + positive(data.getUint32(8, true), 1024 * 1024);
   const end = bytes.length - 32;
@@ -59,6 +62,13 @@ export async function openSparseReplay(buffer: ArrayBuffer) {
       typeof processingTime === "number",
   );
   const sourceFrames = frames;
+  const modelHash = meta["modelHash"];
+  const times = room ? meta["timestampsMs"] : undefined;
+  check(!room || (typeof modelHash === "string" && /^[0-9a-f]{64}$/.test(modelHash)));
+  check(
+    times === undefined ||
+      (Array.isArray(times) && times.every((t: unknown) => typeof t === "number")),
+  );
   const groups = Array.from({ length: raw.length }, () => [] as number[]);
   const membership = new Uint16Array(count);
   for (let i = 0; i < count; i++) {
@@ -83,8 +93,15 @@ export async function openSparseReplay(buffer: ArrayBuffer) {
       members.push(i);
     }
   }
+  const counters = new Map<number, number>();
   const objects = groups.map((members, index): VideoSceneObject => {
     const entry = record(raw[index]);
+    const labelId = room ? entry["label"] : 19;
+    check(typeof labelId === "number");
+    const label = roomLabels.get(labelId);
+    check(label);
+    const ordinal = (counters.get(labelId) ?? 0) + 1;
+    counters.set(labelId, ordinal);
     check(members.length > 0 && members.length === entry["count"]);
     const id = videoObjectId(geometryHash, members);
     const views = entry["views"],
@@ -115,9 +132,9 @@ export async function openSparseReplay(buffer: ArrayBuffer) {
     for (const axis of axes) center[axis] /= members.length;
     return {
       id,
-      label: `Chair ${String(index + 1)}`,
-      kind: "instance",
-      category: "furniture",
+      label: `${label} ${String(ordinal)}`,
+      kind: isRoomSurface(labelId) ? "surface" : "instance",
+      category: categorizeSemanticLabel(label),
       bounds3D: { min, max },
       centroid3D: center,
       memberCount: members.length,
@@ -139,24 +156,27 @@ export async function openSparseReplay(buffer: ArrayBuffer) {
   const lineage = { sourceVideoId, meshAssetId: mesh.id, format: mesh.format, geometryHash };
   const videoObjects = createVideoObjectCollectionAsset({
     ...lineage,
-    algorithm: "v1",
-    model: "Chair masks",
+    algorithm: room ? "room-v2" : "v1",
+    model: room ? `ADE20K sha256:${String(modelHash)}` : "Chair masks",
     coordinateSpace: "scene",
     status: objects.length ? "ready" : "empty",
     frames: sourceFrames,
+    ...(times !== undefined && { timestampsMs: times }),
     processingTime,
     objects,
   });
   const children: SpatialSceneNode[] = [
     { id: mesh.id, name: "reconstructed-splat", kind: "mesh", children: [] },
   ];
-  if (objects.length)
+  for (const category of ["furniture", "structure"] as const) {
+    const grouped = objects.filter((obj) => obj.category === category);
+    if (!grouped.length) continue;
     children.push({
-      id: "furniture",
-      name: "Furniture",
+      id: category,
+      name: category === "furniture" ? "Furniture" : "Structure",
       kind: "category",
-      category: "furniture",
-      children: objects.map(({ id, label, bounds3D, centroid3D, category }) => ({
+      category,
+      children: grouped.map(({ id, label, bounds3D, centroid3D }) => ({
         id,
         name: label,
         kind: "object",
@@ -168,6 +188,7 @@ export async function openSparseReplay(buffer: ArrayBuffer) {
         children: [],
       })),
     });
+  }
   const scene = createSpatialScene({
     mimeType: "application/json",
     dimensions: { width, height },

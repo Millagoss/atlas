@@ -3,7 +3,12 @@ import { SPARSE_REPLAY, serializeAsset, deserializeAsset, validateAsset } from "
 import { openSparseReplay } from "../replay.js";
 import { videoObjectId, queryVideoObjects, nearestVideoObject } from "../video-objects.js";
 
-async function fixture(ordinals = [1, 1, 0, 2, 2], views = [0, 1]) {
+async function fixture(
+  ordinals = [1, 1, 0, 2, 2],
+  views = [0, 1],
+  labels?: number[],
+  timestampsMs = [0, 233.3],
+) {
   const tracks = new Uint8Array(5 * 32),
     rows = new DataView(tracks.buffer);
   for (let i = 0; i < 5; i++) {
@@ -22,6 +27,7 @@ async function fixture(ordinals = [1, 1, 0, 2, 2], views = [0, 1]) {
     views,
     count: 2,
     agreement: i ? 0.75 : 1,
+    label: labels?.[i],
   }));
   const encoder = new TextEncoder();
   const meta = encoder.encode(
@@ -29,6 +35,7 @@ async function fixture(ordinals = [1, 1, 0, 2, 2], views = [0, 1]) {
       sha256,
       objects,
       frames: [2, 9],
+      ...(labels && { timestampsMs, modelHash: "b".repeat(64) }),
       count: 5,
       width: 640,
       height: 480,
@@ -37,7 +44,7 @@ async function fixture(ordinals = [1, 1, 0, 2, 2], views = [0, 1]) {
     }),
   );
   const bytes = new Uint8Array(12 + meta.length + 170 + 32);
-  bytes.set(encoder.encode("ATLASS01"));
+  bytes.set(encoder.encode(labels ? "ATLASS02" : "ATLASS01"));
   const data = new DataView(bytes.buffer);
   data.setUint32(8, meta.length, true);
   bytes.set(meta, 12);
@@ -52,6 +59,31 @@ async function fixture(ordinals = [1, 1, 0, 2, 2], views = [0, 1]) {
   return bytes.buffer;
 }
 describe("sparse Studio replay", () => {
+  it("keeps fine labels and point order across category groups and validates times", async () => {
+    const { scene, videoObjects } = await openSparseReplay(
+      await fixture(undefined, undefined, [150, 19]),
+    );
+    expect(videoObjects.objects).toMatchObject([
+      { label: "Wall 1", kind: "surface", category: "structure" },
+      { label: "Chair 1", kind: "instance", category: "furniture" },
+    ]);
+    expect(scene.root.children.map((n) => n.name)).toEqual([
+      "reconstructed-splat",
+      "Furniture",
+      "Structure",
+    ]);
+    expect(scene.root.children[1]?.children[0]?.objectId).toBe(videoObjects.objects[1]?.id);
+    expect(videoObjects.timestampsMs).toEqual([0, 233.3]);
+    expect(Object.isFrozen(videoObjects.timestampsMs)).toBe(true);
+    expect(deserializeAsset(serializeAsset(scene)).ok).toBe(true);
+    for (const times of [[1], [4, 4], [-1, 2], [4, 1]])
+      await expect(
+        openSparseReplay(await fixture(undefined, undefined, [19, 23], times)),
+      ).rejects.toThrow();
+    await expect(
+      openSparseReplay(await fixture(undefined, undefined, [19, 112])),
+    ).rejects.toThrow();
+  });
   it("rebuilds observed extents and source references from the final point order", async () => {
     const { scene, videoObjects } = await openSparseReplay(await fixture());
     const [left, right] = videoObjects.objects;

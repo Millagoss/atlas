@@ -163,7 +163,6 @@ function isRegionDepth(value: unknown): value is RegionDepthStatistics {
   return min <= mean && mean <= max;
 }
 
-/** Recursively verify a scene-graph node has the required fields and well-typed metadata. */
 function validExtent(value: RecordLike): boolean {
   const bounds = value["bounds3D"],
     center = value["centroid3D"];
@@ -225,6 +224,17 @@ function validVideoObjects(asset: unknown): asset is VideoObjectCollectionAsset 
     !["sourceVideoId", "meshAssetId", "algorithm", "model"].every(
       (key) => typeof asset[key] === "string" && asset[key].length > 0,
     )
+  )
+    return false;
+  const times = asset["timestampsMs"];
+  if (
+    times !== undefined &&
+    (!Array.isArray(times) ||
+      times.length !== frames.length ||
+      !times.every(
+        (v: unknown, i) =>
+          typeof v === "number" && Number.isFinite(v) && v >= 0 && (i === 0 || v > times[i - 1]),
+      ))
   )
     return false;
   const ids = new Set<string>(),
@@ -760,7 +770,10 @@ function freezeSceneNode(value: RecordLike): void {
 function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
   if (value["type"] === "spatial-scene" && isRecord(value["videoObjects"]))
     freezeAssumed(value["videoObjects"]);
-  if (value["type"] === "video-objects") Object.freeze(value["frames"]);
+  if (value["type"] === "video-objects") {
+    Object.freeze(value["frames"]);
+    if (Array.isArray(value["timestampsMs"])) Object.freeze(value["timestampsMs"]);
+  }
   if (isRecord(value["metadata"])) {
     Object.freeze(value["metadata"]);
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { assembleVideoObjects, type VideoMask } from "../video-objects.js";
+import { assembleVideoObjects, roomLabels, type VideoMask } from "../video-objects.js";
 
 const link = (view: number, x: number, quality = 127) => ((quality << 25) | (x << 5) | view) >>> 0;
 const chair = 19;
@@ -21,6 +21,36 @@ const run = (views = masks, rows = links) =>
   assembleVideoObjects(positions, rows, views, 0.11, "test-hash");
 
 describe("multi-view assembly", () => {
+  it("counts out-of-scope classes against the winner and never assigns their points", () => {
+    const mask = (requestIndex: number, labels: number[]) => ({
+      requestIndex,
+      width: 2,
+      height: 1,
+      labels: Uint8Array.from(labels),
+    });
+    const views = [mask(0, [19, 112]), mask(1, [19, 112]), mask(2, [112, 112])];
+    const runRoom = (quality: number) =>
+      assembleVideoObjects(
+        new Float32Array(6),
+        Uint32Array.of(
+          link(0, 0),
+          link(1, 0),
+          link(2, 0, quality),
+          link(0, 1),
+          link(1, 1),
+          link(2, 1),
+        ),
+        views,
+        0.05,
+        "fixture",
+        1,
+        roomLabels,
+      );
+    expect(runRoom(127).objects).toEqual([]);
+    const accepted = runRoom(64);
+    expect(accepted.objects[0]?.agreement).toBeCloseTo(254 / 318);
+    expect(accepted.membership).toEqual(Uint16Array.of(1, 0));
+  });
   it("separates touching chair silhouettes, even with a 3D neighbor crossing the gap", () => {
     const result = run();
     expect(result.objects.map((o) => o.label)).toEqual([chair, chair]);
