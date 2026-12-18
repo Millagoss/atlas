@@ -21,6 +21,11 @@ export type {
   SceneObjectCategory,
   SceneObject,
   SceneObjectCollectionAsset,
+  Point3D,
+  Bounds3D,
+  VideoSceneObject,
+  VideoObjectCollectionAsset,
+  SparseReplay,
   MeshFormat,
   MeshAsset,
   SpatialScene,
@@ -45,10 +50,12 @@ export {
   createSemanticAsset,
   createSceneAnalysisAsset,
   createSceneObjectCollectionAsset,
+  createVideoObjectCollectionAsset,
   createMeshAsset,
   createSpatialScene,
 } from "./factories.js";
 
 export { validateAsset } from "./validation.js";
+export { SPARSE_REPLAY } from "./types.js";
 
 export { serializeAsset, deserializeAsset } from "./serialization.js";

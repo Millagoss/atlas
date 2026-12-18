@@ -7,6 +7,8 @@
 // ones.
 
 import { generateId } from "../utils/index.js";
+import { SPARSE_REPLAY, type Asset, type VideoObjectCollectionAsset } from "./types.js";
+import { validateAsset } from "./validation.js";
 import type {
   AnalyzedSemanticRegion,
   AssetInitOptions,
@@ -317,6 +319,12 @@ export function createSceneObjectCollectionAsset(
  * immutability contract of {@link SpatialScene} without a deep-freeze library.
  */
 function freezeSceneNode(node: SpatialSceneNode): void {
+  if (node.bounds3D) {
+    Object.freeze(node.bounds3D.min);
+    Object.freeze(node.bounds3D.max);
+    Object.freeze(node.bounds3D);
+  }
+  if (node.centroid3D) Object.freeze(node.centroid3D);
   for (const child of node.children) {
     freezeSceneNode(child);
   }
@@ -347,10 +355,26 @@ function freezeSceneNode(node: SpatialSceneNode): void {
  */
 export function createSpatialScene(options: SpatialSceneInitOptions): SpatialScene {
   const base = buildBaseFields(options);
+  const runtime = options[SPARSE_REPLAY];
   return freezeAsset<SpatialScene>({
     ...base,
+    ...(options.videoObjects && { videoObjects: options.videoObjects }),
+    ...(runtime && { [SPARSE_REPLAY]: Object.freeze(runtime) }),
     type: "spatial-scene",
     dimensions: options.dimensions,
     root: options.root,
   });
+}
+
+export function createVideoObjectCollectionAsset(
+  options: Omit<VideoObjectCollectionAsset, keyof Asset> & Omit<AssetInitOptions, "mimeType">,
+): VideoObjectCollectionAsset {
+  const result = validateAsset({
+    ...options,
+    ...buildBaseFields({ ...options, mimeType: "application/json" }),
+    type: "video-objects",
+  });
+  if (!result.ok) throw new Error(result.error.message);
+  if (result.data.type !== "video-objects") throw new Error("Invalid video object collection");
+  return result.data;
 }

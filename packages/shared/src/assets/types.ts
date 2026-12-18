@@ -23,6 +23,7 @@ export type AssetType =
   | "semantic"
   | "scene-analysis"
   | "scene-objects"
+  | "video-objects"
   | "mesh"
   | "spatial-scene";
 
@@ -314,8 +315,50 @@ export interface SceneObjectCollectionAsset extends Asset {
 /** Classification of a node's structural role in the scene graph. */
 export type SpatialSceneNodeKind = "root" | "mesh" | "category" | "object" | "group";
 
+export type Point3D = Readonly<{ x: number; y: number; z: number }>;
+export type Bounds3D = Readonly<{ min: Point3D; max: Point3D }>;
+
+export interface VideoSceneObject {
+  readonly id: string;
+  readonly label: string;
+  readonly category: SceneObjectCategory;
+  readonly kind: "instance" | "surface";
+  readonly bounds3D: Bounds3D;
+  readonly centroid3D: Point3D;
+  readonly memberCount: number;
+  /** Fraction of retained votes supporting the winning class. */
+  readonly agreement: number;
+  /** Source frame numbers, in ascending order. */
+  readonly frames: readonly number[];
+}
+
+export interface VideoObjectCollectionAsset extends Asset {
+  readonly type: "video-objects";
+  readonly sourceVideoId: string;
+  readonly meshAssetId: string;
+  readonly geometryHash: string;
+  readonly format: MeshFormat;
+  readonly algorithm: string;
+  readonly model: string;
+  readonly coordinateSpace: "scene";
+  readonly status: "ready" | "partial" | "empty";
+  readonly frames: readonly number[];
+  readonly objects: readonly VideoSceneObject[];
+  readonly processingTime: number;
+}
+
+/** Runtime buffers only. JSON serialization deliberately omits symbol properties. */
+export const SPARSE_REPLAY = Symbol("atlas.sparse-replay");
+export interface SparseReplay {
+  readonly splatBytes: Uint8Array;
+  /** One-based object ordinals in file order. Zero is unassigned. */
+  readonly membership: Uint16Array;
+}
+
 /** A single node in a {@link SpatialScene} scene graph. */
 export interface SpatialSceneNode {
+  readonly bounds3D?: Bounds3D;
+  readonly centroid3D?: Point3D;
   /** Stable node identifier (UUID). */
   readonly id: string;
   /** Human-readable label for the node. */
@@ -378,6 +421,8 @@ export interface MeshAsset extends Asset {
  * stored in `metadata` so the contract stays flat while remaining extensible.
  */
 export interface SpatialScene extends Asset {
+  readonly videoObjects?: VideoObjectCollectionAsset;
+  readonly [SPARSE_REPLAY]?: SparseReplay;
   readonly type: "spatial-scene";
   /** Dimensions of the source image the scene was built from. */
   readonly dimensions: Dimensions;
@@ -398,6 +443,7 @@ export type AnyAsset =
   | SemanticAsset
   | SceneAnalysisAsset
   | SceneObjectCollectionAsset
+  | VideoObjectCollectionAsset
   | MeshAsset
   | SpatialScene;
 
@@ -499,6 +545,8 @@ export interface MeshAssetInitOptions extends AssetInitOptions {
 
 /** Input options for spatial-scene assets that carry a scene graph. */
 export interface SpatialSceneInitOptions extends DimensionedAssetInitOptions {
+  readonly videoObjects?: VideoObjectCollectionAsset;
+  readonly [SPARSE_REPLAY]?: SparseReplay;
   /** Root scene-graph node. */
   readonly root: SpatialSceneNode;
 }

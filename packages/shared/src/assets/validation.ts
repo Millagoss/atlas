@@ -25,6 +25,7 @@ import type {
   SceneObject,
   SceneObjectCategory,
   SceneObjectCollectionAsset,
+  VideoObjectCollectionAsset,
   SpatialScene,
   SpatialSceneNode,
   SpatialSceneNodeKind,
@@ -39,6 +40,7 @@ const KNOWN_ASSET_TYPES: ReadonlySet<AssetType> = new Set([
   "semantic",
   "scene-analysis",
   "scene-objects",
+  "video-objects",
   "mesh",
   "spatial-scene",
 ]);
@@ -162,6 +164,99 @@ function isRegionDepth(value: unknown): value is RegionDepthStatistics {
 }
 
 /** Recursively verify a scene-graph node has the required fields and well-typed metadata. */
+function validExtent(value: RecordLike): boolean {
+  const bounds = value["bounds3D"],
+    center = value["centroid3D"];
+  if (!isRecord(bounds) || !isRecord(center)) return false;
+  const min = bounds["min"],
+    max = bounds["max"];
+  if (!isRecord(min) || !isRecord(max)) return false;
+  return ["x", "y", "z"].every((axis) => {
+    const a = min[axis],
+      b = max[axis],
+      c = center[axis];
+    return (
+      typeof a === "number" &&
+      typeof b === "number" &&
+      typeof c === "number" &&
+      Number.isFinite(a) &&
+      Number.isFinite(b) &&
+      a <= c &&
+      c <= b
+    );
+  });
+}
+
+function validFrames(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (frame: unknown, i) =>
+        typeof frame === "number" &&
+        Number.isSafeInteger(frame) &&
+        frame >= 0 &&
+        (i === 0 || frame > value[i - 1]),
+    )
+  );
+}
+
+function validVideoObjects(asset: unknown): asset is VideoObjectCollectionAsset {
+  if (!isRecord(asset) || asset["type"] !== "video-objects" || validateBase(asset) !== null)
+    return false;
+  const objects = asset["objects"],
+    frames = asset["frames"],
+    hash = asset["geometryHash"],
+    time = asset["processingTime"];
+  if (
+    !Array.isArray(objects) ||
+    objects.length > 65535 ||
+    !validFrames(frames) ||
+    typeof hash !== "string" ||
+    !/^[0-9a-f]{64}$/.test(hash) ||
+    typeof time !== "number" ||
+    !Number.isFinite(time) ||
+    time < 0 ||
+    (asset["format"] !== "splat" && asset["format"] !== "glb") ||
+    asset["coordinateSpace"] !== "scene" ||
+    (objects.length === 0
+      ? asset["status"] !== "empty"
+      : asset["status"] !== "ready" && asset["status"] !== "partial") ||
+    !["sourceVideoId", "meshAssetId", "algorithm", "model"].every(
+      (key) => typeof asset[key] === "string" && asset[key].length > 0,
+    )
+  )
+    return false;
+  const ids = new Set<string>(),
+    available = new Set(frames);
+  for (const obj of objects as unknown[]) {
+    if (!isRecord(obj) || !validExtent(obj)) return false;
+    const id = obj["id"],
+      label = obj["label"],
+      count = obj["memberCount"],
+      support = obj["frames"];
+    if (
+      typeof id !== "string" ||
+      !id.startsWith(hash + ":") ||
+      ids.has(id) ||
+      typeof label !== "string" ||
+      !label.trim() ||
+      !KNOWN_SCENE_OBJECT_CATEGORIES.has(obj["category"] as SceneObjectCategory) ||
+      (obj["kind"] !== "instance" && obj["kind"] !== "surface") ||
+      typeof count !== "number" ||
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
+      !isUnitInterval(obj["agreement"]) ||
+      !validFrames(support) ||
+      support.length < 2 ||
+      !support.every((frame) => available.has(frame))
+    )
+      return false;
+    ids.add(id);
+  }
+  return true;
+}
+
 function isSceneNode(value: unknown): value is SpatialSceneNode {
   if (!isRecord(value)) return false;
   const id = value["id"];
@@ -189,6 +284,8 @@ function isSceneNode(value: unknown): value is SpatialSceneNode {
   }
 
   const objectId = value["objectId"];
+  if ((value["bounds3D"] !== undefined || value["centroid3D"] !== undefined) && !validExtent(value))
+    return false;
   if (objectId !== undefined && (typeof objectId !== "string" || objectId.length === 0)) {
     return false;
   }
@@ -288,6 +385,24 @@ function validateSpatialScene(asset: RecordLike): string | null {
   }
   if (!isSceneNode(asset["root"])) {
     return "asset.root must be a SpatialSceneNode { id: non-empty string, name: string, children: SpatialSceneNode[] }";
+  }
+  const video = asset["videoObjects"];
+  if (video !== undefined) {
+    const meta = asset["metadata"];
+    if (
+      !validVideoObjects(video) ||
+      !isRecord(meta) ||
+      meta["meshAssetId"] !== video.meshAssetId ||
+      meta["sourceVideoId"] !== video.sourceVideoId ||
+      meta["geometryHash"] !== video.geometryHash ||
+      meta["format"] !== video.format
+    )
+      return "Mismatched video object collection";
+    const remaining = new Set(video.objects.map((obj) => obj.id));
+    const matches = (node: SpatialSceneNode): boolean =>
+      (!node.objectId || (node.bounds3D !== undefined && remaining.delete(node.objectId))) &&
+      node.children.every(matches);
+    if (!matches(asset["root"]) || remaining.size > 0) return "Invalid video object references";
   }
   return null;
 }
@@ -592,6 +707,11 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
       ? { ok: true, data: freezeAssumed(input) as unknown as SceneAnalysisAsset }
       : fail(error);
   }
+  if (type === "video-objects") {
+    return validVideoObjects(input)
+      ? { ok: true, data: freezeAssumed(input) as unknown as VideoObjectCollectionAsset }
+      : fail("Invalid video object collection");
+  }
   if (type === "scene-objects") {
     const error = validateSceneObjects(input);
     return error === null
@@ -612,7 +732,17 @@ export function validateAsset(input: unknown): AtlasResult<AnyAsset> {
  * Re-freeze a previously validated plain object so callers cannot mutate the
  * returned asset even if the input came from `JSON.parse`.
  */
+function freezeExtent(value: RecordLike): void {
+  const bounds = value["bounds3D"];
+  if (isRecord(bounds)) {
+    Object.freeze(bounds["min"]);
+    Object.freeze(bounds["max"]);
+    Object.freeze(bounds);
+  }
+  if (isRecord(value["centroid3D"])) Object.freeze(value["centroid3D"]);
+}
 function freezeSceneNode(value: RecordLike): void {
+  freezeExtent(value);
   const children = value["children"];
   if (Array.isArray(children)) {
     for (const child of children) {
@@ -628,6 +758,9 @@ function freezeSceneNode(value: RecordLike): void {
 }
 
 function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
+  if (value["type"] === "spatial-scene" && isRecord(value["videoObjects"]))
+    freezeAssumed(value["videoObjects"]);
+  if (value["type"] === "video-objects") Object.freeze(value["frames"]);
   if (isRecord(value["metadata"])) {
     Object.freeze(value["metadata"]);
   }
@@ -663,6 +796,10 @@ function freezeAssumed(value: RecordLike): Readonly<RecordLike> {
   if (Array.isArray(sceneObjects)) {
     for (const obj of sceneObjects) {
       if (isRecord(obj)) {
+        if (value["type"] === "video-objects") {
+          freezeExtent(obj);
+          Object.freeze(obj["frames"]);
+        }
         if (Array.isArray(obj["regionIds"])) Object.freeze(obj["regionIds"]);
         if (isRecord(obj["bounds"])) Object.freeze(obj["bounds"]);
         if (isRecord(obj["centroid"])) Object.freeze(obj["centroid"]);
