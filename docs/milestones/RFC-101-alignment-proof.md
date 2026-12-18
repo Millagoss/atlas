@@ -1,8 +1,24 @@
 # RFC-101 · Replaying a room scan
 
-**Result** Two red-cushioned chairs stayed separate using one manually chosen crop across eight frames. Full-frame inference failed to distinguish the pair. The real clip test used sparse CPU geometry through Atlas's splat exporter. Validation on optimized Standard splats remains open.
+**Result** Atlas found both red-cushioned chairs automatically in the local eight-view replay. The same model on whole 720 × 405 frames missed the left chair and produced two groups on the sofa. Validation on optimized Standard GPU splats remains open.
 
-## Observations
+## Automatic scan
+
+The new run used the whole image for feature tracking. It withheld every fifth surviving track from camera fitting. Neither the recording nor the model used the hand-marked evaluation boxes. Both labeling runs used the same geometry, camera estimates, neighborhood radius and minimum group size.
+
+| Check                | Observation                                                                                                                                                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Geometry             | 2,778 of 2,786 exported points had links to at least two views. On 558 withheld tracks the median error was 0.46 pixels and the 90th percentile was 2.17 pixels at 1920 × 1080.                                                         |
+| Alignment            | 95 of 95 sampled links matched. Reprojecting those same points into six intermediate views produced 570 of 570 matches.                                                                                                                 |
+| Whole-frame baseline | Three groups, with two on the sofa. The identity check failed.                                                                                                                                                                          |
+| Automatic tiles      | One left group of 26 points supported by seven views and one right group of 56 supported by eight. In each view a majority of each group's projections landed in its matching cushion rectangle. None landed in the opposite rectangle. |
+| Sensitivity          | The identity check passed at radii 0.035, 0.040, 0.045, 0.050, 0.055 and 0.065. A radius of 0.025 split the right chair.                                                                                                                |
+
+Each whole-frame pass proposes overlapping 512-pixel windows in the higher-resolution source. Atlas runs up to six extra passes per frame, preferring confident predictions near tile centers. Background can override a false chair prediction. Each pixel contributes at most one vote per camera. The trial used 47 extra passes across eight frames. If the first pass finds no chair evidence anywhere nearby, no window is proposed there.
+
+These settings were developed on one clip. The checks use static, visible cushion interiors and repeated projections. They do not establish room-wide chair counts, silhouette accuracy or performance on other rooms. The optional replay stores full-resolution analysis frames locally, never in the GPU request.
+
+## Earlier manual crop experiment
 
 Of the 50 sampled links, 43 came from one view. To check the rest of the camera path, the replay also projected the same 22 left and 28 right cushion landmarks into **each of six intermediate views**. All 300 projections landed inside the matching rectangles. These are repeated observations of 50 points. They do not measure object detection accuracy.
 
@@ -20,17 +36,19 @@ This single-clip check measures alignment and feasibility. The rectangles cover 
 
 Use Python 3.12 with NumPy, Pydantic, Pillow, OpenCV (tested with `opencv-python-headless==4.11.0.86`) and `onnxruntime==1.22.1` for the CPU probe. Use Node 24 to import the TypeScript scene engine directly. Use the model URL in [Atlas's SegFormer configuration](../../packages/ai-engine/src/segformer/constants.ts). Keep clips, masks and replay outputs in private, ignored storage. The local recorder writes keyframes and high-resolution crops to disk.
 
-From the repository root, set PowerShell variables `$clip` and `$model` to the video path and local ONNX model path. Choose a fresh directory for each recording. The region is X, Y, width, height in a frame whose longest edge is 1920 pixels. Adjust it to the scene.
+From the repository root, set PowerShell variables `$clip` and `$model` to the video path and local ONNX model path. Choose a fresh directory for each recording. No annotations are needed for recognition.
 
 ```powershell
 $worker = 'workers/video-to-splat'
 $run = '.turbo/rfc101/room'
-python "$worker/alignment_replay.py" $run --video $clip --roi 1280 435 512 330
-python "$worker/alignment_replay.py" $run --model $model
-node "$worker/assemble_replay.mjs" $run 0.045 12
-python "$worker/alignment_replay.py" $run --model $model --crop
+python "$worker/alignment_replay.py" $run --video $clip
+python "$worker/alignment_replay.py" $run --model $model --tiles
 node "$worker/assemble_replay.mjs" $run 0.045 12
 ```
+
+Inspect `tiles.json` for the selected windows. Omit `--tiles` for the whole-frame baseline. For the old manual approach, make a separate recording with `--roi X Y WIDTH HEIGHT` on the 1920-long-edge grid and label with `--crop`. Automatic refinement rejects recordings with a manually chosen region.
+
+Run `python "$worker/alignment_replay.py" $run --check-objects $boxes` after assembly to check identity against the same independent rectangles used by the geometry audit below. A strict pass requires one group per marked chair, a majority of member points in that chair's rectangle in every view and zero points in another rectangle. An assembly checksum rejects masks changed since the last assembly.
 
 The last two arguments specify neighborhood radius in normalized scene units and minimum group size. These values are pilot settings for this sparse scan. Tune independently for denser geometry. Each labeling pass replaces the masks. Each assembly replaces `objects.json` and `membership.bin`. Save copies to compare passes. Zero indicates an unassigned splat. Other little-endian 16-bit entries identify objects in one-based array order. Row order always follows `scene.splat`.
 
@@ -40,9 +58,9 @@ For a geometry-only check, run `python "$worker/alignment_replay.py" $run --audi
 
 ## What remains to prove
 
-- The sparse mode estimates camera motion using background feature tracks with an approximate focal length. End frames triangulate each point. Intermediate poses exclude the evaluation region. Those intermediate tracks still contribute to track consistency filtering.
+- The sparse mode estimates camera motion using an approximate focal length. End frames triangulate each point. The manual recording excludes the chosen region from camera fitting. Automatic recording holds out tracks across the whole frame. Intermediate observations still contribute to track consistency filtering.
 - On a CUDA host with the existing splat worker dependencies, run the recording command with `--mode standard` in a fresh directory. This runs the worker's reconstruction function with eight frames, 400 steps and a 64,000-splat limit. Replay identical annotations, verify occlusion and compare the model runs. Only the local recorder requests camera metadata.
-- The visibility approximation uses bounded circular footprints. Thin or translucent surfaces and closely spaced depths need review against rendered views. Automated crop selection and provider response negotiation are separate work.
-- Run `python -m unittest discover -s workers/video-to-splat -p test_correspondence.py` and `pnpm --filter @atlas/scene-engine exec vitest run src/__tests__/video-objects.test.ts` for the synthetic checks.
+- The visibility approximation uses bounded circular footprints. Thin or translucent surfaces and closely spaced depths need review against rendered views. The browser and provider response integration remain separate work.
+- Run `python -m unittest discover -s workers/video-to-splat -p test_alignment_replay.py`, `python -m unittest discover -s workers/video-to-splat -p test_correspondence.py` and `pnpm --filter @atlas/scene-engine exec vitest run src/__tests__/video-objects.test.ts` for the synthetic checks.
 
 [Implementation plan](../rfcs/RFC-101-video-scene-objects.md)

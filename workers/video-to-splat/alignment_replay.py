@@ -37,12 +37,19 @@ def sparse(frames, roi, replay):
     """Independent CPU baseline. Triangulate end frames. Never fit poses with ROI tracks."""
     gray = [cv.cvtColor(f, cv.COLOR_BGR2GRAY) for f in frames]
     h, w = gray[0].shape
-    x, y, rw, rh = roi
-    global_features = cv.goodFeaturesToTrack(gray[0], 3500, .002, 12, blockSize=5)
-    local = cv.goodFeaturesToTrack(gray[0][y:y+rh, x:x+rw], 1200, .0003, 3, blockSize=4)
-    if global_features is None or local is None:
-        raise ValueError("Insufficient image texture")
-    first = np.vstack((global_features.reshape(-1, 2), local.reshape(-1, 2)+[x, y])).astype("f")
+    if roi is None:
+        # Automatic runs must not receive extra geometry around the evaluation objects.
+        features = cv.goodFeaturesToTrack(gray[0], 12000, .0003, 3, blockSize=4)
+        if features is None:
+            raise ValueError("Insufficient image texture")
+        first = features.reshape(-1, 2)
+    else:
+        x, y, rw, rh = roi
+        global_features = cv.goodFeaturesToTrack(gray[0], 3500, .002, 12, blockSize=5)
+        local = cv.goodFeaturesToTrack(gray[0][y:y+rh, x:x+rw], 1200, .0003, 3, blockSize=4)
+        if global_features is None or local is None:
+            raise ValueError("Insufficient image texture")
+        first = np.vstack((global_features.reshape(-1, 2), local.reshape(-1, 2)+[x, y])).astype("f")
     tracks = [first]
     valid = np.ones(len(first), bool)
     for a, b in zip(gray, gray[1:]):
@@ -53,13 +60,18 @@ def sparse(frames, roi, replay):
         tracks.append(curr)
     tracks = np.array(tracks)[:, valid]
     start, end = tracks[0], tracks[-1]
-    test = ((start >= [x, y]) & (start < [x+rw, y+rh])).all(axis=1)
+    if roi is None:
+        test = np.arange(len(start)) % 5 == 0
+    else:
+        test = ((start >= [x, y]) & (start < [x+rw, y+rh])).all(axis=1)
     if min(test.sum(), (~test).sum()) < 12:
-        raise ValueError("Insufficient consistent tracks inside or outside the evaluation area")
+        raise ValueError("Insufficient consistent tracks for fitting and validation")
     # Approximate 90-degree field of view. These estimates have arbitrary scale.
     focal = max(h, w)/2
     k = np.array([[focal, 0, w/2], [0, focal, h/2], [0, 0, 1.]])
     essential, mask = cv.findEssentialMat(start[~test], end[~test], k, threshold=1)
+    if essential is None or essential.shape != (3, 3):
+        raise ValueError("Cannot estimate the camera motion")
     n, rotation, shift, _ = cv.recoverPose(essential, start[~test], end[~test], k, mask=mask)
     if n < 12:
         raise ValueError("Insufficient camera translation")
@@ -68,6 +80,8 @@ def sparse(frames, roi, replay):
     pts = pts[:, :3] / pts[:, 3:]
     use = np.isfinite(pts).all(axis=1) & (pts[:, 2] > 0) & (pts[:, 2] < 50)
     fit = use & ~test
+    if fit.sum() < 12 or (test & use).sum() < 12:
+        raise ValueError("Insufficient triangulated points for fitting and validation")
     poses = [np.eye(3, 4)]
     for obs in tracks[1:-1]:
         ok, r, t, inliers = cv.solvePnPRansac(pts[fit], obs[fit], k, None,
@@ -97,9 +111,10 @@ def record(args):
     from PIL import Image
     frames, indices = sample(args.video)
     h, w = frames[0].shape[:2]
-    x, y, rw, rh = args.roi
-    if min(x, y) < 0 or min(rw, rh) <= 0 or x+rw > w or y+rh > h:
-        raise ValueError("ROI outside analysis frame")
+    if args.roi:
+        x, y, rw, rh = args.roi
+        if min(x, y) < 0 or min(rw, rh) <= 0 or x+rw > w or y+rh > h:
+            raise ValueError("ROI outside analysis frame")
     args.output.mkdir(parents=True, exist_ok=False)
     replay = dict(mode=args.mode, frames=indices, roi=args.roi, analysisSize=[w, h])
     images = []
@@ -108,8 +123,14 @@ def record(args):
         size = (round(w*720/max(w,h)), round(h*720/max(w,h)))
         small = cv.resize(frame, size, interpolation=cv.INTER_AREA)
         path = args.output / f"{i}.jpg"
-        cv.imwrite(str(path), small, [cv.IMWRITE_JPEG_QUALITY, 85])
-        cv.imwrite(str(args.output / f"{i}-roi.png"), frame[y:y+rh, x:x+rw])
+        if not cv.imwrite(str(path), small, [cv.IMWRITE_JPEG_QUALITY, 85]):
+            raise OSError("Failed to save the submitted frame")
+        if args.roi:
+            source, suffix = frame[y:y+rh, x:x+rw], "roi"
+        else:
+            source, suffix = frame, "source"
+        if not cv.imwrite(str(args.output / f"{i}-{suffix}.png"), source):
+            raise OSError("Failed to save the analysis frame")
         with Image.open(path) as img:
             images.append(img.convert("RGB"))
     if args.mode == "standard":
@@ -129,14 +150,19 @@ def record(args):
     print({k:v for k,v in replay.items() if k not in ("intrinsics","poses")})
 
 
-def audit_views(world, meta, boxes, links):
-    """Score the same static landmarks in every intermediate camera, even without a stored link."""
+def project_views(world, meta):
     poses = np.asarray(meta["poses"])[:, :3]
     cameras = np.asarray(meta["intrinsics"]) @ poses
     projected = np.c_[world, np.ones(len(world))] @ cameras.transpose(0, 2, 1)
     in_front = projected[:, :, 2] > .01
     xy = projected[:, :, :2] / np.where(in_front, projected[:, :, 2], 1)[:, :, None]
     xy *= np.divide(meta["analysisSize"], meta["training_size"])
+    return xy, in_front
+
+
+def audit_views(world, meta, boxes, links):
+    """Score the same static landmarks in every intermediate camera, even without a stored link."""
+    xy, in_front = project_views(world, meta)
     anchor = xy[0]
     checks = []
     for target, box in enumerate(boxes[0]):
@@ -162,11 +188,13 @@ def audit_views(world, meta, boxes, links):
     return checks
 
 
-def audit(root, annotations):
+def load_evaluation(root, annotations):
     """Check links against independent rectangles with a fixed object order across views."""
     meta = json.loads((root/"manifest.json").read_text())
     boxes = np.asarray(json.loads(annotations.read_text()), dtype=float)
     if (boxes.ndim != 3 or boxes.shape[0] != len(meta["frames"]) or boxes.shape[2] != 4
+            or not boxes.shape[1] or (boxes[:, :, :2] < 0).any()
+            or (boxes[:, :, 2:] > meta["analysisSize"]).any()
             or not np.isfinite(boxes).all() or (boxes[:, :, :2] >= boxes[:, :, 2:]).any()):
         raise ValueError("Expected ordered [x0,y0,x1,y1] rectangles per frame")
     data = (root/"scene.splat").read_bytes()
@@ -176,6 +204,11 @@ def audit(root, annotations):
         raise ValueError("Replay checksum mismatch")
     xyz = np.frombuffer(data, "<f4").reshape(-1, 8)[:, :3]
     world = (xyz/meta["scale"] + meta["center"]) * [1, -1, -1]
+    return world, meta, boxes, links
+
+
+def audit(root, annotations):
+    world, meta, boxes, links = load_evaluation(root, annotations)
     checks = audit_views(world, meta, boxes, links)
     (root/"audit.json").write_text(json.dumps(checks), encoding="utf8")
     passed = sum(c["hit"] for c in checks)
@@ -188,41 +221,100 @@ def audit(root, annotations):
         raise SystemExit("An intermediate view fell below 90% region agreement")
 
 
+def match_chairs(xy, in_front, boxes, membership, objects):
+    """Strict fixture check for chairs with individually marked interiors in every view."""
+    if len(objects) != boxes.shape[1]:
+        raise ValueError(f"Expected {boxes.shape[1]} chair groups, got {len(objects)}")
+    if membership.shape != (xy.shape[1],) or (membership > len(objects)).any():
+        raise ValueError("Invalid object membership")
+    matches = {}
+    for index, obj in enumerate(objects, 1):
+        members = membership == index
+        count = int(members.sum())
+        if count == 0 or count != obj["count"] or obj["label"] != 19:
+            raise ValueError("Expected a nonempty chair group with matching member count")
+        points = xy[:, members, None, :]
+        inside = ((points >= boxes[:, None, :, :2]) & (points < boxes[:, None, :, 2:])).all(axis=3)
+        hits = (inside & in_front[:, members, None]).sum(axis=1)
+        targets = np.flatnonzero((hits > count / 2).all(axis=0))
+        if len(targets) != 1 or hits[:, targets[0]].sum() != hits.sum():
+            raise ValueError(f"Group {index} lacks a consistent, exclusive chair match")
+        target = int(targets[0])
+        if target in matches:
+            raise ValueError("Multiple groups match the same chair")
+        matches[target] = dict(id=obj["id"], count=count, hits=hits[:, target].tolist())
+    return matches
+
+
+def check_objects(root, annotations):
+    world, meta, boxes, _ = load_evaluation(root, annotations)
+    objects = json.loads((root/"objects.json").read_text())
+    members = (root/"membership.bin").read_bytes()
+    digest = hashlib.sha256()
+    for i in range(len(meta["frames"])):
+        digest.update((root/f"{i}.bin").read_bytes())
+    digest.update(members)
+    digest.update((root/"objects.json").read_bytes())
+    if (digest.hexdigest() != (root/"assembly.sha256").read_text()
+            or any(not obj["id"].startswith(meta["sha256"] + ":") for obj in objects)):
+        raise ValueError("Stale assembly. Reassemble after changing labels or geometry.")
+    matches = match_chairs(*project_views(world, meta), boxes,
+                           np.frombuffer(members, "<u2"), objects)
+    print(json.dumps(matches, indent=2))
+
+
 def label(args):
     root = args.output
     meta = json.loads((root/"manifest.json").read_text())
-    w,h = meta["dimensions"]
-    aw,ah = meta["analysisSize"]
-    x,y,rw,rh = meta["roi"]
+    w, h = meta["dimensions"]
+    aw, ah = meta["analysisSize"]
+    if args.crop and not meta["roi"]:
+        raise ValueError("Manual crop requires a recording made with --roi")
+    if args.tiles and meta["roi"]:
+        raise ValueError("Automatic tiles require a fresh recording without --roi")
     if args.model:
         import onnxruntime as ort
+        from chair_tiles import predict, propose_tiles, refine_chairs
+
         options = ort.SessionOptions()
         options.intra_op_num_threads = 3
         session = ort.InferenceSession(str(args.model), options, providers=["CPUExecutionProvider"])
+
+    windows = []
     for i in range(len(meta["frames"])):
         if args.model:
             image = cv.imread(str(root / (f"{i}-roi.png" if args.crop else f"{i}.jpg")))
-            rgb = cv.resize(image,(512,512))[:,:,::-1]/255.
-            inp = ((rgb-[.485,.456,.406])/[.229,.224,.225]).astype("f")
-            out = session.run(None, {session.get_inputs()[0].name: inp.transpose(2,0,1)[None]})[0][0]
-            ids = out.argmax(0)
-            # Keep ADE20K chair ID 19, reserving zero for no chair evidence.
-            mask = np.where(ids==19,19,0).astype(np.uint8)
-            top = np.partition(out,-2,axis=0)[-2:]
-            score = np.rint(255/(1+np.exp(top[0]-top[1]))).astype(np.uint8)
-            def resize(a):
-                if not args.crop:
-                    return cv.resize(a,(w,h),interpolation=cv.INTER_NEAREST)
-                whole = np.zeros((ah,aw), np.uint8)
-                whole[y:y+rh,x:x+rw] = cv.resize(a,(rw,rh),interpolation=cv.INTER_NEAREST)
-                return cv.resize(whole,(w,h),interpolation=cv.INTER_NEAREST_EXACT)
-            mask,score = resize(mask),resize(score)
+            if image is None:
+                raise ValueError("Missing replay frame")
+            mask, score = predict(session, image)
+            if args.tiles:
+                source = cv.imread(str(root / f"{i}-source.png"))
+                if source is None or source.shape[:2] != (ah, aw):
+                    raise ValueError("Missing or mismatched high-resolution frame")
+                tiles = propose_tiles(mask, aw, ah)
+                windows.append(tiles)
+                mask, score = refine_chairs(source, tiles, (w, h), lambda im: predict(session, im))
+            elif args.crop:
+                x, y, rw, rh = meta["roi"]
+
+                def resize(grid):
+                    whole = np.zeros((ah, aw), np.uint8)
+                    whole[y:y+rh, x:x+rw] = cv.resize(grid, (rw, rh), interpolation=cv.INTER_NEAREST)
+                    return cv.resize(whole, (w, h), interpolation=cv.INTER_NEAREST_EXACT)
+
+                mask, score = resize(mask), resize(score)
+            else:
+                mask = cv.resize(mask, (w, h), interpolation=cv.INTER_NEAREST)
+                score = cv.resize(score, (w, h), interpolation=cv.INTER_NEAREST)
         else:
-            mask = cv.imread(str(args.masks/f"{i}.png"),cv.IMREAD_GRAYSCALE)
-            if mask is None or mask.shape!=(h,w):
+            mask = cv.imread(str(args.masks/f"{i}.png"), cv.IMREAD_GRAYSCALE)
+            if mask is None or mask.shape != (h, w):
                 raise ValueError("Expected one full JPEG-sized indexed grayscale mask per view")
-            score = np.full_like(mask,255)
-        np.stack((mask,score)).tofile(root/f"{i}.bin")
+            score = np.full_like(mask, 255)
+        np.stack((mask, score)).tofile(root/f"{i}.bin")
+    if args.tiles:
+        (root/"tiles.json").write_text(json.dumps(windows), encoding="utf8")
+        print(f"Refined {sum(map(len, windows))} automatic tiles across {len(windows)} frames")
 
 
 if __name__ == "__main__":
@@ -230,19 +322,26 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--video",type=Path)
-    action.add_argument("--model",type=Path)
-    action.add_argument("--masks",type=Path)
-    action.add_argument("--audit",type=Path)
-    parser.add_argument("--mode", choices=["sparse","standard"], default="sparse")
-    parser.add_argument("--roi",type=int,nargs=4,metavar=("X","Y","WIDTH","HEIGHT"))
-    parser.add_argument("--crop",action="store_true")
+    action.add_argument("--video", type=Path)
+    action.add_argument("--model", type=Path)
+    action.add_argument("--masks", type=Path)
+    action.add_argument("--audit", type=Path)
+    action.add_argument("--check-objects", type=Path)
+    parser.add_argument("--mode", choices=["sparse", "standard"], default="sparse")
+    parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    labeling = parser.add_mutually_exclusive_group()
+    labeling.add_argument("--crop", action="store_true")
+    labeling.add_argument("--tiles", action="store_true", help="Refine automatic chair proposals")
     args = parser.parse_args()
+    if (args.tiles or args.crop) and not args.model:
+        parser.error("--tiles and --crop require --model")
+    if args.roi and not args.video:
+        parser.error("--roi applies only to recording")
     if args.video:
-        if not args.roi:
-            parser.error("Specify --roi in the 1920-long-edge analysis frame")
         record(args)
     elif args.audit:
         audit(args.output, args.audit)
+    elif args.check_objects:
+        check_objects(args.output, args.check_objects)
     else:
         label(args)

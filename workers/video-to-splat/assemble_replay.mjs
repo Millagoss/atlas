@@ -33,8 +33,10 @@ for (let i = 0; i < count; i++) {
     links[3 * i + j] = bytes.readUInt32LE(i * 12 + j * 4);
   }
 }
+const digest = createHash("sha256");
 const masks = frames.map((_, requestIndex) => {
   const data = read(String(requestIndex) + ".bin");
+  digest.update(data);
   return {
     requestIndex,
     width,
@@ -54,7 +56,9 @@ const { objects, membership } = assembleVideoObjects(
 const output = Buffer.alloc(2 * count);
 membership.forEach((id, i) => output.writeUInt16LE(id, 2 * i));
 writeFileSync(join(root, "membership.bin"), output);
-writeFileSync(join(root, "objects.json"), JSON.stringify(objects, null, 2));
+const json = JSON.stringify(objects, null, 2);
+writeFileSync(join(root, "objects.json"), json);
+writeFileSync(join(root, "assembly.sha256"), digest.update(output).update(json).digest("hex"));
 console.log(
   objects.map(({ id, label, count, views, agreement }) => ({
     id: id.slice(64),
