@@ -4,7 +4,7 @@ import { Button } from "@atlas/ui";
 import { useIngestion } from "../../stores/useIngestion";
 import { useSandbox } from "../../stores/sandbox";
 
-export function ImageUploader() {
+export function ImageUploader({ inlineError = true }: { inlineError?: boolean } = {}) {
   const { ingest, isProcessing } = useIngestion();
   const { state } = useSandbox();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -39,7 +39,9 @@ export function ImageUploader() {
       >
         {isProcessing ? "Processing…" : "Select Image"}
       </Button>
-      {state.ingestionError ? <p className="text-xs text-danger">{state.ingestionError}</p> : null}
+      {inlineError && state.ingestionError ? (
+        <p className="text-xs text-danger">{state.ingestionError}</p>
+      ) : null}
     </div>
   );
 }

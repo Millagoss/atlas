@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { SceneObjectCategory } from "@atlas/shared";
 import { renderSemanticOverlayRgba } from "@atlas/ai-engine";
@@ -8,6 +8,7 @@ import { downloadSpatialSceneJson } from "../../utils/export";
 import { ImageUploader } from "../sandbox/ImageUploader";
 import { VideoUploader } from "../sandbox/VideoUploader";
 import { ViewerHost } from "../sandbox/ViewerHost";
+import { ReplayImporter, VideoEvidence } from "../sandbox/Replay";
 
 export function StudioLayout() {
   const { state, dispatch } = useSandbox();
@@ -43,7 +44,22 @@ export function StudioLayout() {
     ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
   }, [semanticAsset]);
 
-  const objects = sceneObjectsAsset?.objects ?? [];
+  const video = spatialScene?.videoObjects;
+  // Keep the sparse point palette in file order even when search results change.
+  const colors = useMemo(
+    () =>
+      new Map(
+        video?.objects.map((obj, index) => [
+          obj.id,
+          `hsl(${String(360 * ((0.48 + index * 0.618) % 1))} 90% 56%)`,
+        ]),
+      ),
+    [video],
+  );
+  const objects = video?.objects ?? sceneObjectsAsset?.objects ?? [];
+  useEffect(() => {
+    setSearchQuery("");
+  }, [spatialScene?.id]);
   const categoryCounts = new Map<SceneObjectCategory, number>();
   for (const obj of objects) {
     categoryCounts.set(obj.category, (categoryCounts.get(obj.category) ?? 0) + 1);
@@ -68,7 +84,7 @@ export function StudioLayout() {
   return (
     <div className="flex h-screen flex-col bg-background text-foreground overflow-hidden">
       {/* Studio Top Bar */}
-      <header className="flex items-center justify-between border-b bg-card px-4 py-2.5 shrink-0">
+      <header className="flex flex-wrap gap-2 items-center justify-between border-b bg-card px-4 py-2.5 shrink-0">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-full bg-primary" />
@@ -91,16 +107,18 @@ export function StudioLayout() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {pipelineStatus !== "idle" ? (
             <div className="rounded-md border bg-muted/60 px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
               {isProcessing
                 ? `Processing (${String(completedStages)}/${String(pipelineStages.length)})…`
-                : meshAsset
-                  ? meshAsset.format === "splat"
-                    ? `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.vertexCount.toLocaleString()} splats`
-                    : `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.triangleCount.toLocaleString()} tris`
-                  : `${pipelineStatus} · ${String(objects.length)} objects`}
+                : video
+                  ? `Local replay · ${String(video.frames.length)} views`
+                  : meshAsset
+                    ? meshAsset.format === "splat"
+                      ? `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.vertexCount.toLocaleString()} splats`
+                      : `${pipelineStatus} · ${meshAsset.model} · ${meshAsset.triangleCount.toLocaleString()} tris`
+                    : `${pipelineStatus} · ${String(objects.length)} objects`}
             </div>
           ) : null}
 
@@ -116,7 +134,8 @@ export function StudioLayout() {
             </button>
           ) : null}
 
-          <ImageUploader />
+          <ImageUploader inlineError={false} />
+          <ReplayImporter />
           <VideoUploader inlineError={false} />
         </div>
       </header>
@@ -147,29 +166,31 @@ export function StudioLayout() {
             <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Scene Outliner
             </h2>
-            <div
-              className="inline-flex rounded-md border bg-muted p-0.5 text-[10px] font-medium"
-              role="group"
-              aria-label="Studio grouping mode"
-            >
-              {(["individual", "grouped"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={isProcessing}
-                  onClick={() => {
-                    void setGroupingMode(mode);
-                  }}
-                  className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
-                    objectGroupingMode === mode
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
+            {meshAsset ? null : (
+              <div
+                className="inline-flex rounded-md border bg-muted p-0.5 text-[10px] font-medium"
+                role="group"
+                aria-label="Studio grouping mode"
+              >
+                {(["individual", "grouped"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => {
+                      void setGroupingMode(mode);
+                    }}
+                    className={`rounded px-1.5 py-0.5 capitalize transition-colors ${
+                      objectGroupingMode === mode
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <input
@@ -241,6 +262,7 @@ export function StudioLayout() {
                   >
                     <button
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => {
                         dispatch({
                           type: "SELECT_OBJECT",
@@ -249,9 +271,20 @@ export function StudioLayout() {
                       }}
                       className="flex flex-1 flex-col items-start text-left min-w-0"
                     >
-                      <span className="font-medium truncate w-full">{obj.label}</span>
+                      <span className="font-medium truncate w-full">
+                        {video ? (
+                          <span
+                            aria-hidden="true"
+                            className="mr-1.5 inline-block size-2 rounded-full ring-1 ring-black/15"
+                            style={{ backgroundColor: colors.get(obj.id) }}
+                          />
+                        ) : null}
+                        {obj.label}
+                      </span>
                       <span className="text-[10px] text-muted-foreground font-mono">
-                        {`${obj.category} · ${(obj.coverage * 100).toFixed(1)}%`}
+                        {"memberCount" in obj
+                          ? `${String(obj.memberCount)} points · ${String(obj.frames.length)} views`
+                          : `${obj.category} · ${(obj.coverage * 100).toFixed(1)}%`}
                       </span>
                     </button>
                     <button
@@ -267,6 +300,10 @@ export function StudioLayout() {
                   </div>
                 );
               })
+            ) : video ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                {objects.length === 0 ? "No objects had enough supporting views." : "No matches"}
+              </p>
             ) : meshAsset ? (
               <div className="rounded-md border bg-muted/40 p-3 text-xs space-y-2">
                 <div className="font-semibold text-foreground">
@@ -406,49 +443,58 @@ export function StudioLayout() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
-                <span className="text-muted-foreground">Confidence</span>
-                <span className="font-mono text-foreground">
-                  {`${(selectedObject.confidence * 100).toFixed(0)}%`}
-                </span>
+              {"memberCount" in selectedObject ? (
+                <VideoEvidence object={selectedObject} />
+              ) : (
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
+                  <span className="text-muted-foreground">Confidence</span>
+                  <span className="font-mono text-foreground">
+                    {`${(selectedObject.confidence * 100).toFixed(0)}%`}
+                  </span>
 
-                <span className="text-muted-foreground">Area Coverage</span>
-                <span className="font-mono text-foreground">
-                  {`${(selectedObject.coverage * 100).toFixed(2)}%`}
-                </span>
+                  <span className="text-muted-foreground">Area Coverage</span>
+                  <span className="font-mono text-foreground">
+                    {`${(selectedObject.coverage * 100).toFixed(2)}%`}
+                  </span>
 
-                <span className="text-muted-foreground">Bounds [x, y, w, h]</span>
-                <span className="font-mono text-foreground">
-                  {`[${selectedObject.bounds.x.toFixed(2)}, ${selectedObject.bounds.y.toFixed(2)}, ${selectedObject.bounds.width.toFixed(2)}, ${selectedObject.bounds.height.toFixed(2)}]`}
-                </span>
+                  <span className="text-muted-foreground">Bounds [x, y, w, h]</span>
+                  <span className="font-mono text-foreground">
+                    {`[${selectedObject.bounds.x.toFixed(2)}, ${selectedObject.bounds.y.toFixed(2)}, ${selectedObject.bounds.width.toFixed(2)}, ${selectedObject.bounds.height.toFixed(2)}]`}
+                  </span>
 
-                <span className="text-muted-foreground">Centroid</span>
-                <span className="font-mono text-foreground">
-                  {`(${selectedObject.centroid.x.toFixed(2)}, ${selectedObject.centroid.y.toFixed(2)})`}
-                </span>
+                  <span className="text-muted-foreground">Centroid</span>
+                  <span className="font-mono text-foreground">
+                    {`(${selectedObject.centroid.x.toFixed(2)}, ${selectedObject.centroid.y.toFixed(2)})`}
+                  </span>
 
-                <span className="text-muted-foreground">Depth Range</span>
-                <span className="font-mono text-foreground">
-                  {`[${selectedObject.depth.min.toFixed(3)} .. ${selectedObject.depth.max.toFixed(3)}]`}
-                </span>
+                  <span className="text-muted-foreground">Depth Range</span>
+                  <span className="font-mono text-foreground">
+                    {`[${selectedObject.depth.min.toFixed(3)} .. ${selectedObject.depth.max.toFixed(3)}]`}
+                  </span>
 
-                <span className="text-muted-foreground">Mean Depth</span>
-                <span className="font-mono text-foreground">
-                  {selectedObject.depth.mean.toFixed(3)}
-                </span>
+                  <span className="text-muted-foreground">Mean Depth</span>
+                  <span className="font-mono text-foreground">
+                    {selectedObject.depth.mean.toFixed(3)}
+                  </span>
 
-                <span className="text-muted-foreground">Regions</span>
-                <span className="font-mono text-foreground">
-                  {`${String(selectedObject.regionIds.length)} region(s)`}
-                </span>
-              </div>
+                  <span className="text-muted-foreground">Regions</span>
+                  <span className="font-mono text-foreground">
+                    {`${String(selectedObject.regionIds.length)} region(s)`}
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-md border border-dashed bg-muted/40 p-3 text-xs text-muted-foreground space-y-1.5">
               <p className="font-medium text-foreground">No object selected</p>
               <p>
-                Click any object in the 3D viewport or Scene Outliner to inspect its spatial
-                metrics.
+                {video
+                  ? video.objects.length
+                    ? "Select a colored point or choose a chair in the Scene Outliner."
+                    : "No objects had enough supporting views."
+                  : meshAsset
+                    ? "Object analysis unavailable · 3D model ready"
+                    : "Click an object in the 3D viewport or Scene Outliner to inspect its spatial metrics."}
               </p>
             </div>
           )}
@@ -476,7 +522,11 @@ export function StudioLayout() {
               {meshAsset ? (
                 <>
                   <span className="text-muted-foreground">
-                    {meshAsset.format === "splat" ? "Splats" : "Triangles"}
+                    {video
+                      ? "Sparse points"
+                      : meshAsset.format === "splat"
+                        ? "Splats"
+                        : "Triangles"}
                   </span>
                   <span className="font-mono text-foreground">
                     {(meshAsset.format === "splat"

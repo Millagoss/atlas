@@ -1,6 +1,7 @@
 import type { SceneObjectCategory } from "@atlas/shared";
 import { useSandbox } from "../../stores/sandbox";
 import { useObjectGrouping } from "../../stores/useObjectGrouping";
+import { VideoEvidence } from "./Replay";
 
 export function SceneObjectsPanel() {
   const { state, dispatch } = useSandbox();
@@ -12,6 +13,49 @@ export function SceneObjectsPanel() {
     selectedObjectId,
     activeCategoryFilter,
   } = state;
+
+  if (state.meshAsset) {
+    const collection = state.spatialScene?.videoObjects;
+    const selected = collection?.objects.find((obj) => obj.id === selectedObjectId);
+    return (
+      <section className="space-y-3 rounded-lg border bg-card p-4 text-xs">
+        <h2 className="text-sm font-semibold">Video objects</h2>
+        {!collection ? (
+          <p>Object analysis unavailable · 3D model ready</p>
+        ) : collection.objects.length === 0 ? (
+          <p>No objects had enough supporting views.</p>
+        ) : (
+          collection.objects.map((obj) => (
+            <div key={obj.id} className="flex gap-2">
+              <button
+                type="button"
+                aria-pressed={obj.id === selectedObjectId}
+                className="flex-1 rounded border px-2 py-1 text-left aria-pressed:bg-primary/10"
+                onClick={() => {
+                  dispatch({
+                    type: "SELECT_OBJECT",
+                    payload: selectedObjectId === obj.id ? null : obj.id,
+                  });
+                }}
+              >
+                {obj.label} · {obj.frames.length} views
+              </button>
+              <button
+                type="button"
+                className="rounded border px-2 py-1"
+                onClick={() => {
+                  dispatch({ type: "FOCUS_OBJECT", payload: obj.id });
+                }}
+              >
+                Focus
+              </button>
+            </div>
+          ))
+        )}
+        {selected ? <VideoEvidence object={selected} /> : null}
+      </section>
+    );
+  }
 
   const status = (() => {
     if (isProcessing) return "running";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SpatialScene } from "@atlas/shared";
+import { SPARSE_REPLAY, type SpatialScene } from "@atlas/shared";
 import {
   createViewer,
   type Viewer,
@@ -68,22 +68,10 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer) return;
-    if (viewer.getSelectedObjectId() !== state.selectedObjectId) {
-      viewer.selectObject(state.selectedObjectId);
-    }
-  }, [state.selectedObjectId]);
-
-  useEffect(() => {
-    const viewer = viewerRef.current;
-    if (!viewer || !state.focusObjectRequest) return;
-    viewer.focusObject(state.focusObjectRequest.objectId);
-  }, [state.focusObjectRequest]);
-
-  useEffect(() => {
-    const viewer = viewerRef.current;
-    if (!viewer) return;
 
     if (!spatialScene) {
+      if (previousSceneIdRef.current !== null) viewer.clearScene();
+      previousSceneIdRef.current = null;
       return;
     }
 
@@ -99,6 +87,19 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
 
     previousSceneIdRef.current = spatialScene.id;
   }, [spatialScene, textureUrl, viewMode, depthScale, autoRotate]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (viewer && spatialScene && viewer.getSelectedObjectId() !== state.selectedObjectId)
+      viewer.selectObject(state.selectedObjectId);
+  }, [spatialScene, state.selectedObjectId]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const request = state.focusObjectRequest;
+    if (request && viewer?.getSelectedObjectId() === request.objectId)
+      viewer.focusObject(request.objectId);
+  }, [spatialScene, state.focusObjectRequest]);
 
   const handleViewModeChange = (mode: ViewMode) => {
     setViewMode(mode);
@@ -134,9 +135,17 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
     viewerRef.current?.clearMeasurement();
   };
 
+  const replay = spatialScene?.[SPARSE_REPLAY];
   const isSplatScene = Boolean(
-    spatialScene?.metadata["splatBytes"] ?? spatialScene?.metadata["splatUrl"],
+    replay ?? spatialScene?.metadata["splatBytes"] ?? spatialScene?.metadata["splatUrl"],
   );
+  useEffect(() => {
+    if (isSplatScene) {
+      viewerRef.current?.setMeasurementMode(false);
+      setMeasurementMode(false);
+      setMeasurement(null);
+    }
+  }, [isSplatScene]);
   const isGlbScene = Boolean(
     spatialScene?.metadata["glbBytes"] ?? spatialScene?.metadata["glbUrl"],
   );
@@ -147,7 +156,7 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
     setIsExporting(true);
     try {
       if (isSplatScene) {
-        const rawSplatBytes = spatialScene.metadata["splatBytes"];
+        const rawSplatBytes = replay?.splatBytes ?? spatialScene.metadata["splatBytes"];
         if (!(rawSplatBytes instanceof Uint8Array)) return;
         const blob = new Blob([new Uint8Array(rawSplatBytes)], {
           type: "application/octet-stream",
@@ -242,7 +251,9 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
         {/* Shading / View Mode */}
         {isSplatScene ? (
           <span className="text-[11px] font-medium text-muted-foreground">
-            Renderer: <span className="text-foreground">3D Gaussian Splatting</span>
+            <span className="text-foreground">
+              {replay ? "Sparse point cloud" : "3D Gaussian Splatting"}
+            </span>
           </span>
         ) : (
           <div className="flex items-center gap-1.5">
@@ -294,7 +305,7 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
         {/* Depth Extrusion Multiplier (2.5D single-image scenes only) */}
         {isSplatScene ? (
           <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
-            True 3D Gaussian Splat (.splat)
+            {replay ? "Local replay · observed points" : "True 3D Gaussian Splat (.splat)"}
           </span>
         ) : isGlbScene ? (
           <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
@@ -360,7 +371,9 @@ export function ViewerHost({ spatialScene, textureUrl, fullHeight = false }: Vie
             className="rounded border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             title={
               isSplatScene
-                ? "Export 3D Gaussian Splat (.splat)"
+                ? replay
+                  ? "Export raw sparse points (.splat)"
+                  : "Export 3D Gaussian Splat (.splat)"
                 : "Export 3D scene as binary GLTF (.glb)"
             }
           >
