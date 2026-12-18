@@ -8,7 +8,12 @@ import { downloadSpatialSceneJson } from "../../utils/export";
 import { ImageUploader } from "../sandbox/ImageUploader";
 import { VideoUploader } from "../sandbox/VideoUploader";
 import { ViewerHost } from "../sandbox/ViewerHost";
-import { ReplayImporter, VideoEvidence } from "../sandbox/Replay";
+import {
+  ReplayImporter,
+  VideoEvidence,
+  MembershipDownload,
+  videoSections,
+} from "../sandbox/Replay";
 
 export function StudioLayout() {
   const { state, dispatch } = useSandbox();
@@ -66,7 +71,7 @@ export function StudioLayout() {
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredObjects = objects.filter((obj) => {
+  const matches = (obj: { label: string; category: SceneObjectCategory }) => {
     if (activeCategoryFilter !== "all" && obj.category !== activeCategoryFilter) return false;
     if (
       normalizedQuery &&
@@ -76,8 +81,10 @@ export function StudioLayout() {
       return false;
     }
     return true;
-  });
-
+  };
+  const sections = video
+    ? videoSections(video.objects.filter(matches))
+    : [{ name: "", items: (sceneObjectsAsset?.objects ?? []).filter(matches) }];
   const selectedObject = objects.find((o) => o.id === selectedObjectId) ?? null;
   const completedStages = pipelineStages.filter((s) => s.status === "completed").length;
 
@@ -248,58 +255,67 @@ export function StudioLayout() {
           ) : null}
 
           <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-1">
-            {filteredObjects.length > 0 ? (
-              filteredObjects.map((obj) => {
-                const isSelected = obj.id === selectedObjectId;
-                return (
-                  <div
-                    key={obj.id}
-                    className={`flex items-center justify-between rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
-                      isSelected
-                        ? "border-primary bg-primary/10 text-foreground"
-                        : "border-transparent bg-muted/40 hover:bg-muted text-foreground"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => {
-                        dispatch({
-                          type: "SELECT_OBJECT",
-                          payload: isSelected ? null : obj.id,
-                        });
-                      }}
-                      className="flex flex-1 flex-col items-start text-left min-w-0"
-                    >
-                      <span className="font-medium truncate w-full">
-                        {video ? (
-                          <span
-                            aria-hidden="true"
-                            className="mr-1.5 inline-block size-2 rounded-full ring-1 ring-black/15"
-                            style={{ backgroundColor: colors.get(obj.id) }}
-                          />
-                        ) : null}
-                        {obj.label}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground font-mono">
-                        {"memberCount" in obj
-                          ? `${String(obj.memberCount)} points · ${String(obj.frames.length)} views`
-                          : `${obj.category} · ${(obj.coverage * 100).toFixed(1)}%`}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        dispatch({ type: "FOCUS_OBJECT", payload: obj.id });
-                      }}
-                      className="ml-2 shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-primary border hover:bg-primary hover:text-primary-foreground transition-colors"
-                      title="Focus camera on this object"
-                    >
-                      Focus
-                    </button>
-                  </div>
-                );
-              })
+            {sections.some((section) => section.items.length > 0) ? (
+              sections.map((section) => (
+                <div className="space-y-1" key={section.name}>
+                  {section.name ? (
+                    <h3 className="text-xs font-semibold py-1">
+                      {section.name} ({section.items.length})
+                    </h3>
+                  ) : null}
+                  {section.items.map((obj) => {
+                    const isSelected = obj.id === selectedObjectId;
+                    return (
+                      <div
+                        key={obj.id}
+                        className={`flex items-center justify-between rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                          isSelected
+                            ? "border-primary bg-primary/10 text-foreground"
+                            : "border-transparent bg-muted/40 hover:bg-muted text-foreground"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            dispatch({
+                              type: "SELECT_OBJECT",
+                              payload: isSelected ? null : obj.id,
+                            });
+                          }}
+                          className="flex flex-1 flex-col items-start text-left min-w-0"
+                        >
+                          <span className="font-medium truncate w-full">
+                            {video ? (
+                              <span
+                                aria-hidden="true"
+                                className="mr-1.5 inline-block size-2 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: colors.get(obj.id) }}
+                              />
+                            ) : null}
+                            {obj.label}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground font-mono">
+                            {"memberCount" in obj
+                              ? `${String(obj.memberCount)} points · ${String(obj.frames.length)} views`
+                              : `${obj.category} · ${(obj.coverage * 100).toFixed(1)}%`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            dispatch({ type: "FOCUS_OBJECT", payload: obj.id });
+                          }}
+                          className="ml-2 shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-primary border hover:bg-primary hover:text-primary-foreground transition-colors"
+                          title="Focus camera on this object"
+                        >
+                          Focus
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))
             ) : video ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 {objects.length === 0 ? "No objects had enough supporting views." : "No matches"}
@@ -349,6 +365,16 @@ export function StudioLayout() {
             )}
           </div>
 
+          {video ? (
+            <div className="space-y-2 border-t pt-2">
+              {video.algorithm === "room-v2" ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Experimental labels · One item may span several regions.
+                </p>
+              ) : null}
+              <MembershipDownload />
+            </div>
+          ) : null}
           {/* Reference Layers Strip */}
           {originalImage || depthMap || semanticAsset ? (
             <div className="border-t pt-2.5 space-y-1.5 shrink-0">
@@ -490,7 +516,7 @@ export function StudioLayout() {
               <p>
                 {video
                   ? video.objects.length
-                    ? "Select a colored point or choose a chair in the Scene Outliner."
+                    ? "Select a colored point or choose a region in the Scene Outliner."
                     : "No objects had enough supporting views."
                   : meshAsset
                     ? "Object analysis unavailable · 3D model ready"

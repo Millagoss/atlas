@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { MAX_REPLAY_BYTES, openSparseReplay } from "@atlas/scene-engine";
 import { SPARSE_REPLAY, type Point3D, type VideoSceneObject } from "@atlas/shared";
 import { useAtlasServices } from "../../stores/atlas";
+import { downloadPointMembership } from "../../utils/export";
 import { useSandbox } from "../../stores/sandbox";
 
 export function ReplayImporter() {
@@ -132,7 +133,46 @@ function xyz({ x, y, z }: Point3D) {
   return [x, y, z].map((v) => v.toFixed(3)).join(", ");
 }
 
+export function MembershipDownload() {
+  const {
+    state: { spatialScene },
+    dispatch,
+  } = useSandbox();
+  if (!spatialScene?.[SPARSE_REPLAY]) return null;
+  return (
+    <button
+      type="button"
+      title="Save point assignments for use with the original SPLAT file"
+      className="rounded border bg-background px-2 py-1 text-xs font-medium hover:bg-accent"
+      onClick={() => {
+        void downloadPointMembership(spatialScene).catch(() => {
+          dispatch({
+            type: "SET_INGESTION_ERROR",
+            payload: "Point assignments could not be verified. Reopen the original replay.",
+          });
+        });
+      }}
+    >
+      Export membership
+    </button>
+  );
+}
+
+export function videoSections(objects: readonly VideoSceneObject[]) {
+  return [
+    { name: "Objects", items: objects.filter((obj) => obj.kind === "instance") },
+    { name: "Surfaces", items: objects.filter((obj) => obj.kind === "surface") },
+  ].filter((group) => group.items.length > 0);
+}
+
 export function VideoEvidence({ object }: { object: VideoSceneObject }) {
+  const { state } = useSandbox();
+  const collection = state.spatialScene?.videoObjects;
+  const timestamps = collection?.timestampsMs;
+  const times = collection?.frames.flatMap((frame, i) => {
+    const t = timestamps?.[i];
+    return object.frames.includes(frame) && t !== undefined ? [(t / 1000).toFixed(2)] : [];
+  });
   return (
     <div className="space-y-2 text-xs">
       <p className="font-medium">
@@ -141,9 +181,16 @@ export function VideoEvidence({ object }: { object: VideoSceneObject }) {
       <p>
         Source frames <span className="font-mono">{object.frames.join(", ")}</span>
       </p>
+      {times?.length ? (
+        <p>
+          Times (s) <span className="font-mono">{times.join(", ")}</span>
+        </p>
+      ) : null}
       <p>Vote agreement {(object.agreement * 100).toFixed(0)}%</p>
       <p className="text-muted-foreground">
-        Only chair votes were retained. Agreement does not measure detection accuracy.
+        {collection?.algorithm === "room-v2"
+          ? "Agreement measures support among weighted votes. Labels and region counts are experimental."
+          : "Only chair votes were retained. Agreement does not measure detection accuracy."}
       </p>
       <div className="border-t pt-2">
         <p className="mb-1 font-medium">Observed XYZ · scene units</p>

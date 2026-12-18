@@ -1,7 +1,7 @@
 import type { SceneObjectCategory } from "@atlas/shared";
 import { useSandbox } from "../../stores/sandbox";
 import { useObjectGrouping } from "../../stores/useObjectGrouping";
-import { VideoEvidence } from "./Replay";
+import { VideoEvidence, videoSections } from "./Replay";
 
 export function SceneObjectsPanel() {
   const { state, dispatch } = useSandbox();
@@ -25,32 +25,41 @@ export function SceneObjectsPanel() {
         ) : collection.objects.length === 0 ? (
           <p>No objects had enough supporting views.</p>
         ) : (
-          collection.objects.map((obj) => (
-            <div key={obj.id} className="flex gap-2">
-              <button
-                type="button"
-                aria-pressed={obj.id === selectedObjectId}
-                className="flex-1 rounded border px-2 py-1 text-left aria-pressed:bg-primary/10"
-                onClick={() => {
-                  dispatch({
-                    type: "SELECT_OBJECT",
-                    payload: selectedObjectId === obj.id ? null : obj.id,
-                  });
-                }}
-              >
-                {obj.label} · {obj.frames.length} views
-              </button>
-              <button
-                type="button"
-                className="rounded border px-2 py-1"
-                onClick={() => {
-                  dispatch({ type: "FOCUS_OBJECT", payload: obj.id });
-                }}
-              >
-                Focus
-              </button>
-            </div>
-          ))
+          <div className="max-h-72 overflow-y-auto space-y-3">
+            {videoSections(collection.objects).map((group) => (
+              <div key={group.name} className="space-y-1">
+                <h3 className="font-medium">
+                  {group.name} ({group.items.length})
+                </h3>
+                {group.items.map((obj) => (
+                  <div key={obj.id} className="flex gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={obj.id === selectedObjectId}
+                      className="flex-1 rounded border px-2 py-1 text-left aria-pressed:bg-primary/10"
+                      onClick={() => {
+                        dispatch({
+                          type: "SELECT_OBJECT",
+                          payload: selectedObjectId === obj.id ? null : obj.id,
+                        });
+                      }}
+                    >
+                      {obj.label} · {obj.frames.length} views
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded border px-2 py-1"
+                      onClick={() => {
+                        dispatch({ type: "FOCUS_OBJECT", payload: obj.id });
+                      }}
+                    >
+                      Focus
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
         )}
         {selected ? <VideoEvidence object={selected} /> : null}
       </section>

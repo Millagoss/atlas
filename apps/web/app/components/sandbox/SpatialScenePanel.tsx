@@ -1,5 +1,6 @@
 import { useSandbox } from "../../stores/sandbox";
 import { downloadSpatialSceneJson } from "../../utils/export";
+import { MembershipDownload, videoSections } from "./Replay";
 
 function displayValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -54,8 +55,10 @@ export function SpatialScenePanel() {
               <div className="space-y-1 text-xs">
                 <p>Local CPU replay · {spatialScene.videoObjects.frames.length} analyzed views</p>
                 <p>
-                  {spatialScene.videoObjects.objects.length} objects ·{" "}
-                  {state.meshAsset.vertexCount.toLocaleString()} points
+                  {videoSections(spatialScene.videoObjects.objects)
+                    .map(({ name, items }) => String(items.length) + " " + name.toLowerCase())
+                    .join(" · ") || "No regions"}{" "}
+                  · {state.meshAsset.vertexCount.toLocaleString()} points
                 </p>
                 <p>
                   {(
@@ -70,6 +73,7 @@ export function SpatialScenePanel() {
                   % unassigned
                 </p>
                 <p>Object assembly · {spatialScene.videoObjects.processingTime} ms</p>
+                <MembershipDownload />
               </div>
             ) : (
               <>
