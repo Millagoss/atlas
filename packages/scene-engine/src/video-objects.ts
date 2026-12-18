@@ -1,5 +1,23 @@
 import type { Bounds3D, Point3D, VideoSceneObject, SceneObjectCategory } from "@atlas/shared";
 
+// ADE20K indices, with wall remapped from 0 to 150 to reserve 0 for missing evidence.
+export const roomLabels: ReadonlyMap<number, string> = new Map([
+  [150, "Wall"],
+  [3, "Floor"],
+  [5, "Ceiling"],
+  [7, "Bed"],
+  [8, "Window"],
+  [10, "Cabinet"],
+  [14, "Door"],
+  [15, "Table"],
+  [19, "Chair"],
+  [23, "Sofa"],
+]);
+
+export function isRoomSurface(label: number): boolean {
+  return label === 150 || label === 3 || label === 5;
+}
+
 /** Pixel masks use fine labels (0 is unknown). Each component ID is local to one view. */
 export interface VideoMask {
   requestIndex: number;
@@ -72,6 +90,7 @@ export function assembleVideoObjects(
   neighborRadius: number,
   artifactHash: string,
   minMembers = 3,
+  allowedLabels?: ReadonlyMap<number, string>,
 ): { objects: VideoInstance[]; membership: Uint16Array } {
   if (
     !Number.isFinite(neighborRadius) ||
@@ -122,7 +141,13 @@ export function assembleVideoObjects(
     }
     for (const [label, vote] of votes) {
       const agreement = vote.weight / total;
-      if (vote.regions.size >= 2 && vote.weight >= 0.35 && agreement >= 0.7) {
+      // Restrict the winners only. Every competing class still counts against agreement.
+      if (
+        (!allowedLabels || allowedLabels.has(label)) &&
+        vote.regions.size >= 2 &&
+        vote.weight >= 0.35 &&
+        agreement >= 0.7
+      ) {
         evidence.set(i, { label, agreement, regions: vote.regions });
       }
     }

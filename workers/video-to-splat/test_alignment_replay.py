@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from alignment_replay import audit_views, match_chairs
-from chair_tiles import CHAIR, MAX_TILES, propose_tiles, refine_chairs
+from chair_tiles import CHAIR, MAX_TILES, combine_room, predict, propose_tiles, refine_chairs
 
 
 class ReplayAuditTest(unittest.TestCase):
@@ -34,6 +34,25 @@ class ReplayAuditTest(unittest.TestCase):
 
 
 class TileTest(unittest.TestCase):
+    def test_wall_is_distinct_from_unknown_and_chair_only_is_unchanged(self):
+        from unittest.mock import Mock
+        session = Mock()
+        session.get_inputs.return_value = [Mock()]
+        logits = np.zeros((1, 150, 1, 4))
+        for x, label in enumerate([0, 19, 23, 47]):
+            logits[0, label, 0, x] = 2
+        session.run.return_value = [logits]
+        frame = np.zeros((8, 8, 3), np.uint8)
+        self.assertEqual(predict(session, frame, True)[0].tolist(), [[150, 19, 23, 47]])
+        self.assertEqual(predict(session, frame)[0].tolist(), [[0, 19, 0, 0]])
+
+    def test_refinement_replaces_chair_predictions_without_overwriting_room_context(self):
+        coarse = (np.array([[19, 150, 23, 8]], np.uint8), np.full((1, 4), 170, np.uint8))
+        fine = (np.array([[23, 19, 47, 0]], np.uint8), np.array([[200, 195, 250, 0]], np.uint8))
+        labels, scores = combine_room(coarse, fine)
+        self.assertEqual(labels.tolist(), [[23, 19, 23, 8]])
+        self.assertEqual(scores.tolist(), [[200, 195, 170, 170]])
+
     def test_empty_proposal_does_not_infer_or_invent_objects(self):
         grid = np.zeros((128, 128), np.uint8)
         tiles = propose_tiles(grid, 1920, 1080)
@@ -84,6 +103,13 @@ class InstanceCheckTest(unittest.TestCase):
 
     def test_identity_follows_the_chair_when_screen_order_reverses(self):
         self.assertEqual(self.check()[1]["id"], "right")
+
+    def test_other_classes_preserve_one_based_membership(self):
+        self.objects.insert(1, dict(id="wall", label=150, count=1))
+        xy = np.concatenate([self.xy, np.zeros((2, 1, 2))], axis=1)
+        matches = match_chairs(xy, np.ones((2, 5), bool), self.boxes,
+                               np.array([1, 1, 3, 3, 2]), self.objects)
+        self.assertEqual(matches[1]["id"], "right")
 
     def test_rejects_two_groups_on_one_chair(self):
         self.xy[:, 2:] = self.xy[:, :2]

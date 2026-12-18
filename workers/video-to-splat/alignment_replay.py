@@ -16,7 +16,7 @@ def sample(video):
     indices = np.linspace(0, int(cap.get(cv.CAP_PROP_FRAME_COUNT))-1, 8).round().astype(int)
     if len(set(indices)) != 8:
         raise ValueError("Need a decodable video with at least eight frames")
-    frames = []
+    frames, timestamps = [], []
     try:
         for i in range(indices[-1]+1):
             if not cap.grab():
@@ -28,7 +28,9 @@ def sample(video):
                 h, w = image.shape[:2]
                 size = tuple(round(x * 1920 / max(w, h)) for x in (w, h))
                 frames.append(cv.resize(image, size, interpolation=cv.INTER_AREA))
-        return frames, indices.tolist()
+                # A decoder can report a negative presentation time for a preroll frame.
+                timestamps.append(float(np.maximum(0, cap.get(cv.CAP_PROP_POS_MSEC))))
+        return frames, indices.tolist(), timestamps
     finally:
         cap.release()
 
@@ -109,7 +111,7 @@ def sparse(frames, roi, replay):
 
 def record(args):
     from PIL import Image
-    frames, indices = sample(args.video)
+    frames, indices, timestamps = sample(args.video)
     h, w = frames[0].shape[:2]
     if args.roi:
         x, y, rw, rh = args.roi
@@ -117,6 +119,8 @@ def record(args):
             raise ValueError("ROI outside analysis frame")
     args.output.mkdir(parents=True, exist_ok=False)
     replay = dict(mode=args.mode, frames=indices, roi=args.roi, analysisSize=[w, h])
+    if np.isfinite(timestamps).all() and timestamps[0] >= 0 and (np.diff(timestamps) > 0).all():
+        replay["timestampsMs"] = timestamps
     images = []
     for i, frame in enumerate(frames):
         # Match the Standard long-edge limit. Keep diagnostic crops separate from training.
@@ -223,16 +227,19 @@ def audit(root, annotations):
 
 def match_chairs(xy, in_front, boxes, membership, objects):
     """Strict fixture check for chairs with individually marked interiors in every view."""
-    if len(objects) != boxes.shape[1]:
-        raise ValueError(f"Expected {boxes.shape[1]} chair groups, got {len(objects)}")
+    chairs = sum(obj["label"] == 19 for obj in objects)
+    if chairs != boxes.shape[1]:
+        raise ValueError(f"Expected {boxes.shape[1]} chair groups, got {chairs}")
     if membership.shape != (xy.shape[1],) or (membership > len(objects)).any():
         raise ValueError("Invalid object membership")
     matches = {}
     for index, obj in enumerate(objects, 1):
         members = membership == index
         count = int(members.sum())
-        if count == 0 or count != obj["count"] or obj["label"] != 19:
-            raise ValueError("Expected a nonempty chair group with matching member count")
+        if count == 0 or count != obj["count"]:
+            raise ValueError("Expected a nonempty group with matching member count")
+        if obj["label"] != 19:
+            continue
         points = xy[:, members, None, :]
         inside = ((points >= boxes[:, None, :, :2]) & (points < boxes[:, None, :, 2:])).all(axis=3)
         hits = (inside & in_front[:, members, None]).sum(axis=1)
@@ -246,16 +253,25 @@ def match_chairs(xy, in_front, boxes, membership, objects):
     return matches
 
 
-def check_objects(root, annotations):
+def check_objects(root, annotations, room=False, heldout=False):
     world, meta, boxes, _ = load_evaluation(root, annotations)
-    objects = json.loads((root/"objects.json").read_text())
-    members = (root/"membership.bin").read_bytes()
+    prefix = "heldout." if heldout else ("room." if room else "")
+    objects = json.loads((root/f"{prefix}objects.json").read_text())
+    members = (root/f"{prefix}membership.bin").read_bytes()
     digest = hashlib.sha256()
+    if heldout:
+        data = (root/"heldout.views.json").read_bytes()
+        indices = json.loads(data)
+        if (len(set(indices)) < 2 or not set(indices) <= set(range(len(meta["frames"])))
+                or any(set(obj["views"]).intersection(indices) for obj in objects)):
+            raise ValueError("Expected at least two views excluded from all groups")
+        digest.update(data)
+        print("Excluded from label voting:", indices)
     for i in range(len(meta["frames"])):
-        digest.update((root/f"{i}.bin").read_bytes())
+        digest.update((root/(f"{i}.room.bin" if room else f"{i}.bin")).read_bytes())
     digest.update(members)
-    digest.update((root/"objects.json").read_bytes())
-    if (digest.hexdigest() != (root/"assembly.sha256").read_text()
+    digest.update((root/f"{prefix}objects.json").read_bytes())
+    if (digest.hexdigest() != (root/f"{prefix}assembly.sha256").read_text()
             or any(not obj["id"].startswith(meta["sha256"] + ":") for obj in objects)):
         raise ValueError("Stale assembly. Reassemble after changing labels or geometry.")
     matches = match_chairs(*project_views(world, meta), boxes,
@@ -274,7 +290,7 @@ def label(args):
         raise ValueError("Automatic tiles require a fresh recording without --roi")
     if args.model:
         import onnxruntime as ort
-        from chair_tiles import predict, propose_tiles, refine_chairs
+        from chair_tiles import predict, propose_tiles, refine_chairs, combine_room
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = 3
@@ -286,14 +302,15 @@ def label(args):
             image = cv.imread(str(root / (f"{i}-roi.png" if args.crop else f"{i}.jpg")))
             if image is None:
                 raise ValueError("Missing replay frame")
-            mask, score = predict(session, image)
+            mask, score = predict(session, image, args.room)
             if args.tiles:
                 source = cv.imread(str(root / f"{i}-source.png"))
                 if source is None or source.shape[:2] != (ah, aw):
                     raise ValueError("Missing or mismatched high-resolution frame")
                 tiles = propose_tiles(mask, aw, ah)
                 windows.append(tiles)
-                mask, score = refine_chairs(source, tiles, (w, h), lambda im: predict(session, im))
+                refined = refine_chairs(source, tiles, (w, h), lambda im: predict(session, im, args.room))
+                mask, score = combine_room((mask, score), refined) if args.room else refined
             elif args.crop:
                 x, y, rw, rh = meta["roi"]
 
@@ -311,7 +328,15 @@ def label(args):
             if mask is None or mask.shape != (h, w):
                 raise ValueError("Expected one full JPEG-sized indexed grayscale mask per view")
             score = np.full_like(mask, 255)
-        np.stack((mask, score)).tofile(root/f"{i}.bin")
+        suffix = ".room.bin" if args.room else ".bin"
+        np.stack((mask, score)).tofile(root/f"{i}{suffix}")
+    if args.room:
+        with args.model.open("rb") as model:
+            model_hash = hashlib.file_digest(model, "sha256").hexdigest()
+        evidence = dict(modelHash=model_hash, geometryHash=meta["sha256"],
+                        masks=[hashlib.sha256((root/f"{i}.room.bin").read_bytes()).hexdigest()
+                               for i in range(len(meta["frames"]))])
+        (root/"room.json").write_text(json.dumps(evidence), encoding="utf8")
     if args.tiles:
         (root/"tiles.json").write_text(json.dumps(windows), encoding="utf8")
         print(f"Refined {sum(map(len, windows))} automatic tiles across {len(windows)} frames")
@@ -332,7 +357,13 @@ if __name__ == "__main__":
     labeling = parser.add_mutually_exclusive_group()
     labeling.add_argument("--crop", action="store_true")
     labeling.add_argument("--tiles", action="store_true", help="Refine automatic chair proposals")
+    parser.add_argument("--room", action="store_true", help="Keep competing ADE20K labels for room analysis")
+    parser.add_argument("--heldout", action="store_true", help="Check the six-view room assembly")
     args = parser.parse_args()
+    if args.heldout and not (args.room and args.check_objects):
+        parser.error("--heldout requires --room and --check-objects")
+    if args.room and not (args.check_objects or (args.model and args.tiles)):
+        parser.error("--room requires --model and --tiles or --check-objects")
     if (args.tiles or args.crop) and not args.model:
         parser.error("--tiles and --crop require --model")
     if args.roi and not args.video:
@@ -342,6 +373,6 @@ if __name__ == "__main__":
     elif args.audit:
         audit(args.output, args.audit)
     elif args.check_objects:
-        check_objects(args.output, args.check_objects)
+        check_objects(args.output, args.check_objects, args.room, args.heldout)
     else:
         label(args)

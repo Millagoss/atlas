@@ -2,9 +2,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { assembleVideoObjects } from "../../packages/scene-engine/src/video-objects.ts";
+import { assembleVideoObjects, roomLabels } from "../../packages/scene-engine/src/video-objects.ts";
 
-const [root, radius, minimum] = process.argv.slice(2).filter((arg) => arg !== "--studio");
+const args = process.argv.slice(2);
+const room = args.includes("--room");
+const [root, radius, minimum] = args.filter((arg) => !arg.startsWith("--"));
+const holdout = args.find((arg) => arg.startsWith("--holdout="))?.slice(10);
+const prefix = room ? "room." : "";
 if (!root || !radius)
   throw new Error("Expected replay directory and neighbor radius in scene units");
 const read = (name) => readFileSync(join(root, name));
@@ -15,7 +19,27 @@ const {
   linksHash,
   mode,
   frames,
+  timestampsMs,
 } = JSON.parse(read("manifest.json"));
+const evidence = room ? JSON.parse(read("room.json")) : null;
+if (
+  room &&
+  (evidence.geometryHash !== sha256 ||
+    evidence.masks.length !== frames.length ||
+    !/^[0-9a-f]{64}$/.test(evidence.modelHash))
+)
+  throw new Error("Room evidence does not match this recording");
+const excluded = holdout === undefined ? [] : holdout.split(",").map(Number);
+if (
+  holdout !== undefined &&
+  (!room ||
+    !/^\d+(,\d+)+$/.test(holdout) ||
+    new Set(excluded).size !== excluded.length ||
+    excluded.some((i) => i >= frames.length) ||
+    frames.length - excluded.length < 2 ||
+    args.includes("--studio"))
+)
+  throw new Error("Use distinct --holdout=2,5 view indices with --room and without --studio");
 const geometry = read("scene.splat");
 const bytes = read("links.bin");
 if (
@@ -35,8 +59,11 @@ for (let i = 0; i < count; i++) {
   }
 }
 const digest = createHash("sha256");
+if (excluded.length) digest.update(JSON.stringify(excluded));
 const masks = frames.map((_, requestIndex) => {
-  const data = read(String(requestIndex) + ".bin");
+  const data = read(String(requestIndex) + "." + prefix + "bin");
+  if (room && createHash("sha256").update(data).digest("hex") !== evidence.masks[requestIndex])
+    throw new Error("Stale room masks. Run room labeling again.");
   digest.update(data);
   return {
     requestIndex,
@@ -50,21 +77,27 @@ const start = performance.now();
 const { objects, membership } = assembleVideoObjects(
   xyz,
   links,
-  masks,
+  masks.filter((m) => !excluded.includes(m.requestIndex)),
   Number(radius),
   sha256,
   Number(minimum ?? 3),
+  room ? roomLabels : undefined,
 );
 const processingTime = Math.round(performance.now() - start);
 const output = Buffer.alloc(2 * count);
 membership.forEach((id, i) => output.writeUInt16LE(id, 2 * i));
-writeFileSync(join(root, "membership.bin"), output);
+const target = excluded.length ? "heldout." : prefix;
+writeFileSync(join(root, target + "membership.bin"), output);
 const json = JSON.stringify(objects, null, 2);
-writeFileSync(join(root, "objects.json"), json);
-writeFileSync(join(root, "assembly.sha256"), digest.update(output).update(json).digest("hex"));
-// Explicit opt-in. Only opaque, isotropic sparse chair tracks have a Studio renderer.
+writeFileSync(join(root, target + "objects.json"), json);
+writeFileSync(
+  join(root, target + "assembly.sha256"),
+  digest.update(output).update(json).digest("hex"),
+);
+if (excluded.length) writeFileSync(join(root, "heldout.views.json"), JSON.stringify(excluded));
+// Keep the v1 chair package readable by older Studio versions.
 if (process.argv.includes("--studio")) {
-  if (mode !== "sparse" || objects.some((obj) => obj.label !== 19))
+  if (mode !== "sparse" || (!room && objects.some((obj) => obj.label !== 19)))
     throw new Error("Studio v1 requires sparse geometry and chair-only evidence");
   const meta = Buffer.from(
     JSON.stringify({
@@ -74,15 +107,22 @@ if (process.argv.includes("--studio")) {
       sha256,
       count,
       processingTime,
-      objects: objects.map(({ id, count, views, agreement }) => ({ id, count, views, agreement })),
+      ...(room && { modelHash: evidence.modelHash, timestampsMs }),
+      objects: objects.map(({ id, count, views, agreement, label }) => ({
+        id,
+        count,
+        views,
+        agreement,
+        ...(room && { label }),
+      })),
     }),
   );
   const header = Buffer.alloc(12);
-  header.write("ATLASS01");
+  header.write(room ? "ATLASS02" : "ATLASS01");
   header.writeUInt32LE(meta.length, 8);
   const body = Buffer.concat([header, meta, geometry, output]);
   writeFileSync(
-    join(root, "scene.atlas"),
+    join(root, prefix + "scene.atlas"),
     Buffer.concat([body, createHash("sha256").update(body).digest()]),
   );
 }

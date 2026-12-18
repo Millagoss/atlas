@@ -9,7 +9,7 @@ TILE_EDGE = 512
 MAX_TILES = 6
 
 
-def predict(session, image):
+def predict(session, image, room=False):
     """Return the winning class and top-two margin score on the model output grid."""
     rgb = cv.resize(image, (TILE_EDGE, TILE_EDGE))[:, :, ::-1] / 255.
     inp = ((rgb - [.485, .456, .406]) / [.229, .224, .225]).astype("f")
@@ -19,7 +19,21 @@ def predict(session, image):
     ids = logits.argmax(0)
     top = np.partition(logits, -2, axis=0)[-2:]
     scores = np.rint(255 / (1 + np.exp(top[0] - top[1]))).astype(np.uint8)
+    if room:
+        # Zero is "no evidence" in Atlas. Keep all competing classes for voting.
+        return np.where(ids == 0, 150, ids).astype(np.uint8), scores
     return np.where(ids == CHAIR, CHAIR, 0).astype(np.uint8), scores
+
+
+def combine_room(coarse, refined):
+    """Keep room context except for chairs, which need higher-resolution evidence."""
+    labels, scores = refined
+    dimensions = labels.shape[::-1]
+    base, strength = (cv.resize(grid, dimensions, interpolation=cv.INTER_NEAREST_EXACT)
+                      for grid in coarse)
+    # A crop can correct a false chair. It cannot independently add a second vote.
+    use_crop = (labels == CHAIR) | (base == CHAIR)
+    return np.where(use_crop, labels, base), np.where(use_crop, scores, strength)
 
 
 def _starts(size, edge):
