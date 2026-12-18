@@ -73,6 +73,43 @@ The package includes colored geometry, per-point assignments, frame numbers and 
 
 To exercise selection, filtering, JSON export, invalid file recovery, navigation and reset with an existing two-chair run, set `$env:ATLAS_TEST_REPLAY = (Resolve-Path "$run/scene.atlas").Path` and run `pnpm exec playwright test e2e/replay.spec.ts`. Keep local test artifacts out of version control.
 
+## Multi-class room preview
+
+The local room experiment keeps all 150 ADE20K predictions in contention. Only ten labels can win a group. Furniture covers bed, cabinet, table, chair and sofa. Door and window are structural objects. Wall, floor and ceiling are surface regions. The masks encode wall as 150 because zero means missing evidence. Each source view contributes at most one vote per point. The full frame supplies context. High-resolution chair tiles replace coarse chair decisions and can recover missed chairs.
+
+Run the following on a fresh sparse recording or reuse a full-frame sparse run. New recordings save increasing presentation timestamps when the decoder provides them. Negative preroll times are clamped to zero. Older recordings still open with source frame numbers.
+
+```powershell
+python "$worker/alignment_replay.py" $run --model $model --tiles --room
+node "$worker/assemble_replay.mjs" $run 0.045 12 --room --studio
+python "$worker/alignment_replay.py" $run --room --check-objects $boxes
+node "$worker/assemble_replay.mjs" $run 0.045 12 --room --holdout=2,5
+python "$worker/alignment_replay.py" $run --room --check-objects $boxes --heldout
+```
+
+Use **Open replay** with `room.scene.atlas` in Studio or Sandbox. The check commands need independent chair rectangles. The other commands do not use annotations. Room masks and assemblies have separate filenames from chair-only results. The holdout command writes diagnostic files beginning with `heldout.` and leaves the full replay intact. Indices are zero-based positions in the recorded frame array.
+
+### One-room results
+
+The local CPU run used the same eight cameras, identical 2,786-point geometry and identical link bytes as the earlier chair-only run. The model file SHA-256 was `3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2`. These are development results on the same clip.
+
+| Voting views                      | First chair                                                           | Second chair                                                          | Strict identity check  |
+| --------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------- |
+| All eight                         | 15 points, 7 supporting views, 86.7% mean vote agreement              | 31 points, 8 supporting views, 96.6% mean vote agreement              | Passed all eight views |
+| Six, excluding frames 131 and 328 | 14 points, 11 and 14 inside the marked cushion on the excluded frames | 27 points, 15 and 17 inside the marked cushion on the excluded frames | Passed all eight views |
+
+No chair point projected inside the other marked cushion. The excluded frames contributed to camera and geometry estimation. They supplied no semantic votes. This measures retention of the two identities on this scan. It cannot measure generalization to new rooms or full-mask accuracy. IDs depend on the exact set of member indices and can change between assemblies.
+
+In the full run, competing labels reduced the accepted chair points from 82 to 46. The model assigned 1,131 points across ten object groups and nine surface regions, leaving 59.4% unassigned. Other candidates included cabinet, window, sofa, floor and wall. The table did not produce a qualifying group. Cabinet and wall fragments can describe portions of the same physical item. Only the two chair groups have independent annotations. Treat all other labels and counts as experimental.
+
+### Downloads and verification
+
+**Export JSON** writes `atlas.video-scene.v1` for video, including scene-space bounds, source references and the ordered object table for analyzed replays. It excludes raw geometry and runtime observations. **Export SPLAT** preserves the original rows. **Export membership** saves a binary companion for those exact rows. Use `readSparseMembership(fileBytes, splatBytes)` from `@atlas/scene-engine`. For point index `i`, a zero membership means unassigned. Otherwise resolve `objectIds[membership[i] - 1]` and look up that ID in the JSON.
+
+The membership file starts with `ATLASM01`, a little-endian 32-bit JSON length, UTF-8 table, one unsigned little-endian 16-bit value per point, then a SHA-256 digest of all preceding bytes. The reader verifies the geometry hash, count, ordinals and IDs derived from each group's original indices. Keep all files private. Neither the JSON nor the companion contains the geometry needed to render the room alone.
+
+For browser verification set `$env:ATLAS_TEST_ROOM = (Resolve-Path "$run/room.scene.atlas").Path` and run `pnpm exec playwright test e2e/replay.spec.ts`. The mixed-room test uses a timestamped room with a wall and a small chair. It compares the downloaded SPLAT byte for byte against the package and checks each exported membership count. Downloads are temporary unless you set `ATLAS_KEEP_REPLAY_EXPORTS=1`. The legacy test accepts a separate `ATLAS_TEST_REPLAY` path.
+
 ## What remains to prove
 
 - The sparse mode estimates camera motion using an approximate focal length. End frames triangulate each point. The manual recording excludes the chosen region from camera fitting. Automatic recording holds out tracks across the whole frame. Intermediate observations still contribute to track consistency filtering.
