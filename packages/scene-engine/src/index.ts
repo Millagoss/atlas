@@ -60,5 +60,6 @@ export {
   findObjectsAtPoint,
   findNearestObject,
 } from "./queries.js";
-export { assembleVideoObjects } from "./video-objects.js";
+export { assembleVideoObjects, queryVideoObjects, nearestVideoObject } from "./video-objects.js";
+export { openSparseReplay, MAX_REPLAY_BYTES } from "./replay.js";
 export type { VideoInstance, VideoMask } from "./video-objects.js";

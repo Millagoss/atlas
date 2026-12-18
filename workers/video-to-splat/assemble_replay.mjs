@@ -13,6 +13,7 @@ const {
   count,
   sha256,
   linksHash,
+  mode,
   frames,
 } = JSON.parse(read("manifest.json"));
 const geometry = read("scene.splat");
@@ -45,6 +46,7 @@ const masks = frames.map((_, requestIndex) => {
     scores: data.subarray(width * height),
   };
 });
+const start = performance.now();
 const { objects, membership } = assembleVideoObjects(
   xyz,
   links,
@@ -59,6 +61,21 @@ writeFileSync(join(root, "membership.bin"), output);
 const json = JSON.stringify(objects, null, 2);
 writeFileSync(join(root, "objects.json"), json);
 writeFileSync(join(root, "assembly.sha256"), digest.update(output).update(json).digest("hex"));
+// Explicit opt-in. Only opaque, isotropic sparse chair tracks have a Studio renderer.
+if (process.argv.includes("--studio")) {
+  if (mode !== "sparse" || objects.some((obj) => obj.label !== 19))
+    throw new Error("Studio v1 requires sparse geometry and chair-only evidence");
+  const meta = Buffer.from(JSON.stringify({
+    width, height, frames, sha256, count,
+    processingTime: Math.round(performance.now() - start),
+    objects:objects.map(({id,count,views,agreement})=>({id,count,views,agreement}))
+  }));
+  const header = Buffer.alloc(12);
+  header.write("ATLASS01");
+  header.writeUInt32LE(meta.length,8);
+  const body = Buffer.concat([header,meta,geometry,output]);
+  writeFileSync(join(root,"scene.atlas"),Buffer.concat([body,createHash("sha256").update(body).digest()]));
+}
 console.log(
   objects.map(({ id, label, count, views, agreement }) => ({
     id: id.slice(64),

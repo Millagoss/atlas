@@ -1,3 +1,5 @@
+import type { Bounds3D, Point3D, VideoSceneObject, SceneObjectCategory } from "@atlas/shared";
+
 /** Pixel masks use fine labels (0 is unknown). Each component ID is local to one view. */
 export interface VideoMask {
   requestIndex: number;
@@ -200,11 +202,7 @@ export function assembleVideoObjects(
     const min = [Infinity, Infinity, Infinity],
       max = [-Infinity, -Infinity, -Infinity];
     let sum = 0;
-    // Members are visited in file order. Keep the first index for uniqueness
-    // within a scene and fingerprint the full set so a changed group gets a new ID.
-    let fingerprint = 2166136261;
     for (const i of members) {
-      fingerprint = Math.imul(fingerprint ^ i, 16777619) >>> 0;
       membership[i] = objects.length + 1;
       sum += required(evidence.get(i)).agreement;
       for (let a = 0; a < 3; a++) {
@@ -213,7 +211,7 @@ export function assembleVideoObjects(
       }
     }
     objects.push({
-      id: [artifactHash, "v1", members[0], fingerprint.toString(16)].join(":"),
+      id: videoObjectId(artifactHash, members),
       label: required(evidence.get(r)).label,
       count: members.length,
       views: [...required(constraints.get(r)).keys()].sort((a, b) => a - b),
@@ -223,4 +221,49 @@ export function assembleVideoObjects(
     });
   }
   return { objects, membership };
+}
+
+/** Members must be in file order. The first index distinguishes groups in one scene. */
+export function videoObjectId(artifactHash: string, members: readonly number[]): string {
+  let fingerprint = 2166136261;
+  for (const i of members) fingerprint = Math.imul(fingerprint ^ i, 16777619) >>> 0;
+  return [artifactHash, "v1", required(members[0]), fingerprint.toString(16)].join(":");
+}
+
+export function queryVideoObjects(
+  objects: readonly VideoSceneObject[],
+  query: {
+    category?: SceneObjectCategory;
+    minAgreement?: number;
+    intersectsBounds?: Bounds3D;
+  },
+): VideoSceneObject[] {
+  const box = query.intersectsBounds;
+  return objects.filter(
+    (obj) =>
+      (!query.category || obj.category === query.category) &&
+      obj.agreement >= (query.minAgreement ?? 0) &&
+      (!box ||
+        (["x", "y", "z"] as const).every(
+          (axis) =>
+            obj.bounds3D.min[axis] <= box.max[axis] && obj.bounds3D.max[axis] >= box.min[axis],
+        )),
+  );
+}
+
+export function nearestVideoObject(
+  objects: readonly VideoSceneObject[],
+  point: Point3D,
+): VideoSceneObject | null {
+  let nearest: VideoSceneObject | null = null,
+    best = Infinity;
+  for (const obj of objects) {
+    const { x, y, z } = obj.centroid3D;
+    const distance = Math.hypot(x - point.x, y - point.y, z - point.z);
+    if (distance < best) {
+      nearest = obj;
+      best = distance;
+    }
+  }
+  return nearest;
 }
